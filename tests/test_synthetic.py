@@ -65,7 +65,7 @@ def synth(n_struct=400, seed=0):
 
 
 def test_end_to_end():
-    df = synth()
+    df = synth().drop(columns=["spectrum_id"])   # real train.parquet has no spectrum_id
     src = FrameSource(df)
     cfg = Config()
     res = validate(src, cfg, n_mols=60, mode="both", log=lambda *a: None)
@@ -73,6 +73,7 @@ def test_end_to_end():
     assert res["unseen"]["hit@25"] > 0.5, res
     test = df[df["inchikey14"].isin(df["inchikey14"].unique()[:30])].copy()
     test["molecule_id"] = "m_" + test["inchikey14"].str[-4:]
+    test["spectrum_id"] = "t" + test.index.astype(str)
     sub, _ = predict(test.drop(columns=["inchikey14", "normalized_smiles"]), src, cfg, log=lambda *a: None)
     assert check_submission(sub, test["molecule_id"].unique()) == []
     return res

@@ -1,4 +1,4 @@
-# MassSpectra V1.0
+# MassSpectra V1.1
 
 Entry for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition.
 Task: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra.
@@ -42,7 +42,7 @@ or a row holds more than 25 guesses. Only the first correct guess counts (1, 1/2
 
 ## Setup (PyCharm)
 
-1. Unzip `MassSpectra_V1.0.zip` to `E:\PycharmProjects\` and open `E:\PycharmProjects\MassSpectra` with **File → Open**.
+1. Unzip `MassSpectra_V1.x.zip` to `E:\PycharmProjects\` and open `E:\PycharmProjects\MassSpectra` with **File → Open**.
 2. Create a Python 3.11+ interpreter (virtualenv), then run `pip install -r requirements.txt`.
 3. Download the data:
    `kaggle competitions download -c enveda-CASMI26-molecule-id-mass-spectra`
@@ -102,4 +102,5 @@ Class 3 (novel structures) scores 0 in V1.0. The pool holds training structures 
 
 | Version | Date | Notes | Public LB |
 |---|---|---|---|
+| V1.1 | 2026-12-01 | train.parquet has no spectrum_id: row number used as the training spectrum ID (fixes validate) | — |
 | V1.0 | 2026-12-01 | Mass match + fragment/neutral-loss cosine library baseline; CLI, validation, Kaggle notebook builder | — |

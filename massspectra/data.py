@@ -8,6 +8,7 @@ import glob
 import os
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -41,33 +42,51 @@ def find_data_dir(explicit=None):
 
 
 class ParquetSource:
+    """train.parquet has no spectrum_id column. When it is missing, the
+    0-based row number is used as spectrum_id (stable: file order)."""
+
     def __init__(self, path):
         self.path = Path(path)
         import pyarrow.parquet as pq
         self._pq = pq
         self._file = pq.ParquetFile(self.path)
+        self._real = list(self._file.schema_arrow.names)
+        self._synth_id = "spectrum_id" not in self._real
 
     @property
     def columns(self):
-        return list(self._file.schema_arrow.names)
+        return self._real + (["spectrum_id"] if self._synth_id else [])
 
     @property
     def num_rows(self):
         return self._file.metadata.num_rows
 
     def read(self, columns):
-        cols = [c for c in columns if c in self.columns]
-        return self._pq.read_table(self.path, columns=cols).to_pandas()
+        want = [c for c in dict.fromkeys(columns) if c in self.columns]
+        real = [c for c in want if c in self._real] or self._real[:1]
+        df = self._pq.read_table(self.path, columns=real).to_pandas()
+        if self._synth_id and "spectrum_id" in want:
+            df.insert(0, "spectrum_id", np.arange(len(df), dtype=np.int64))
+        return df[want]
 
     def read_filtered(self, columns, key, values, batch_size=250_000):
         """Rows where `key` is in `values`, read batch by batch."""
         import pyarrow as pa
         import pyarrow.compute as pc
         cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.columns]
+        real = [c for c in cols if c in self._real] or self._real[:1]
+        add_id = self._synth_id and "spectrum_id" in cols
         value_set = pa.array(sorted(set(values)))
         cast_cache = {}
         parts = []
-        for batch in self._file.iter_batches(batch_size=batch_size, columns=cols):
+        offset = 0
+        for batch in self._file.iter_batches(batch_size=batch_size, columns=real):
+            n = batch.num_rows
+            if add_id:
+                ids = pa.array(np.arange(offset, offset + n, dtype=np.int64))
+                batch = pa.RecordBatch.from_arrays(
+                    list(batch.columns) + [ids], names=list(batch.schema.names) + ["spectrum_id"])
+            offset += n
             col = batch.column(batch.schema.get_field_index(key))
             if pa.types.is_dictionary(col.type):
                 col = col.cast(col.type.value_type)
@@ -79,13 +98,16 @@ class ParquetSource:
                 parts.append(sub)
         if not parts:
             return pd.DataFrame(columns=cols)
-        return pa.Table.from_batches(parts).to_pandas()
+        return pa.Table.from_batches(parts).to_pandas()[cols]
 
 
 class FrameSource:
     """Same interface as ParquetSource over a DataFrame."""
 
     def __init__(self, df):
+        if "spectrum_id" not in df.columns:      # mirror ParquetSource row-number ids
+            df = df.reset_index(drop=True)
+            df.insert(0, "spectrum_id", np.arange(len(df), dtype=np.int64))
         self.df = df
 
     @property
