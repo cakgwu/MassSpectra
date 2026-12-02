@@ -12,6 +12,7 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.1 | Row-number spectrum IDs for train.parquet (fixes validation) | 0.6165 (local, library) |
 | V1.1 | First Kaggle submission (hidden test set) | 0.154 Kaggle |
 | V1.2 | Analog channel (global spectral index + fingerprint Tanimoto), miss diagnostics, weight sweep | pending |
+| V1.2.1 | Notebook installs RDKit offline from an attached wheel dataset | pending |
 
 Local scores come from `python main.py validate --n-mols 100`, in **library** mode: held-out spectra of a structure that still has other spectra in the library (≈ class 1). The same run scores 0.0098 in **unseen** mode (all spectra of the structure removed, structure kept in the pool; ≈ class 2). Kaggle scores are added as submissions complete.
 
@@ -54,6 +55,7 @@ Local scores come from `python main.py validate --n-mols 100`, in **library** mo
 - Python 3.10+ (`.venv`), PyCharm 2025.2.6.2, Windows 11
 - numpy, pandas, pyarrow, scipy
 - Optional: RDKit 2026.03.3 (pinned by the competition), for Morgan fingerprints in the analog channel and for `smiles_to_ik14`. Without it, SMILES n-gram fingerprints are used.
+- Kaggle image has no RDKit: attach a private dataset with the Linux `rdkit` wheel; the notebook installs it offline.
 - CPU only for now. Kaggle notebook: internet off, GPU T4 accelerator to meet the code requirements.
 
 ## Acknowledgements

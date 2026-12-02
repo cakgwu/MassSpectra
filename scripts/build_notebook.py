@@ -34,6 +34,25 @@ def build(out=ROOT / "kaggle" / "massspectra.ipynb"):
         "Mass-matched candidates from the training structures, ranked by fragment and "
         "neutral-loss cosine against their library spectra. Internet off; "
         "writes `/kaggle/working/submission.csv`.\n"),
+        code(
+            "# RDKit is not in the Kaggle image. Attach a dataset holding the Linux wheel\n"
+            "# (rdkit-<ver>-cp3XX-...manylinux...x86_64.whl, cp tag = this Python). Internet stays off.\n"
+            "import glob, importlib, subprocess, sys\n"
+            "print(sys.version)\n"
+            "try:\n"
+            "    import rdkit\n"
+            "    print('rdkit present', rdkit.__version__)\n"
+            "except ImportError:\n"
+            "    tag = f'cp{sys.version_info.major}{sys.version_info.minor}'\n"
+            "    wheels = [w for w in glob.glob('/kaggle/input/**/rdkit*.whl', recursive=True) if tag in w]\n"
+            "    if wheels:\n"
+            "        subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps',\n"
+            "                        '--quiet', wheels[0]], check=True)\n"
+            "        importlib.invalidate_caches()\n"
+            "        import rdkit\n"
+            "        print('rdkit installed from', wheels[0], rdkit.__version__)\n"
+            "    else:\n"
+            "        print(f'no {tag} rdkit wheel attached -> n-gram fingerprints will be used')\n"),
         code("import os\nos.makedirs('massspectra', exist_ok=True)\n")]
     for m in MODULES:
         body = (ROOT / "massspectra" / f"{m}.py").read_text()
