@@ -1,0 +1,52 @@
+"""Run configuration. Override any field from the CLI with --set name=value."""
+
+from dataclasses import dataclass, fields, asdict
+
+
+@dataclass
+class Config:
+    # --- candidate retrieval (mass match against training structures) ---
+    ppm_tol: float = 10.0            # primary precursor tolerance
+    ppm_max: float = 30.0            # widest window searched
+    max_candidates: int = 300        # per molecule, nearest in mass first
+    top_k: int = 25                  # guesses written per molecule (max 25)
+    max_lib_spectra: int = 64        # library spectra kept per candidate structure
+
+    # --- spectrum vectorisation ---
+    bin_width: float = 0.01          # Da
+    max_mz: float = 2000.0
+    min_rel_intensity: float = 0.005 # drop peaks below 0.5 % of base peak
+    max_peaks: int = 150             # keep the N most intense peaks
+    intensity_power: float = 0.5     # sqrt weighting
+    precursor_window: float = 1.5    # drop peaks within this of precursor (Da)
+    query_spread: bool = True        # also fill neighbour bin on the query side
+
+    # --- scoring weights ---
+    w_frag: float = 1.0              # fragment cosine
+    w_nl: float = 0.35               # neutral-loss cosine
+    w_max: float = 0.6               # max-over-spectra vs mean-over-spectra blend
+    w_ppm: float = 0.08              # bonus for small precursor error
+    w_prior: float = 0.04            # bonus for structures with many library spectra
+
+    # --- I/O ---
+    batch_size: int = 250_000        # parquet batch rows for filtered reads
+    seed: int = 42
+
+    def update(self, overrides):
+        """Apply ['name=value', ...] overrides with type coercion."""
+        types = {f.name: f.type for f in fields(self)}
+        for item in overrides or []:
+            key, _, raw = item.partition("=")
+            key = key.strip()
+            if key not in types:
+                raise KeyError(f"unknown config field: {key}")
+            cur = getattr(self, key)
+            if isinstance(cur, bool):
+                val = raw.strip().lower() in ("1", "true", "yes", "y")
+            else:
+                val = type(cur)(raw)
+            setattr(self, key, val)
+        return self
+
+    def as_dict(self):
+        return asdict(self)

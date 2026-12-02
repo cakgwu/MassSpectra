@@ -1,0 +1,6 @@
+numpy>=1.24
+pandas>=2.0
+pyarrow>=14
+scipy>=1.10
+# optional: RDKit for massspectra.metric.smiles_to_ik14 (Kaggle pins 2026.03.3)
+# rdkit==2026.3.3

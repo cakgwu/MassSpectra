@@ -1,0 +1,11 @@
+.idea/
+__pycache__/
+*.pyc
+.venv/
+data/
+*.parquet
+sample_submission.csv
+submission.csv
+runs/
+dist/
+kaggle.json
