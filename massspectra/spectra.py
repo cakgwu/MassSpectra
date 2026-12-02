@@ -65,3 +65,69 @@ def _build(rows, cols, vals, shape):
     norms = np.sqrt(np.asarray(m.multiply(m).sum(axis=1)).ravel())
     norms[norms == 0] = 1.0
     return sparse.diags(1.0 / norms).dot(m).tocsr().astype(np.float32)
+
+
+# --- spectral entropy similarity (Li et al. 2021, weighted variant) ---------
+
+LN4 = np.log(4.0)
+
+
+def entropy_vectors(mz_lists, int_lists, precursors, cfg):
+    """Rows sum to 1. Low-entropy spectra get intensity**(0.25 + 0.25*S), as in Li et al. (2021)."""
+    n_bins = int(np.ceil(cfg.max_mz / cfg.ent_bin_width)) + 2
+    R, C, V = [], [], []
+    for i, (mzs, ints, prec) in enumerate(zip(mz_lists, int_lists, precursors)):
+        mz, it = _clean(mzs, ints, prec, cfg)
+        ok = (mz > 0) & (mz < cfg.max_mz) & (it > 0)
+        mz, it = mz[ok], it[ok]
+        if len(mz) == 0:
+            continue
+        p = it / it.sum()
+        s = -(p * np.log(p)).sum()
+        if s < 3.0:
+            p = p ** (0.25 + 0.25 * s)
+        R.append(np.full(len(mz), i))
+        C.append(np.floor(mz / cfg.ent_bin_width).astype(np.int64))
+        V.append(p)
+    shape = (len(mz_lists), n_bins)
+    if R:
+        m = sparse.csr_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(C))),
+                              shape=shape, dtype=np.float64)
+    else:
+        m = sparse.csr_matrix(shape, dtype=np.float64)
+    m.sum_duplicates()
+    sums = np.asarray(m.sum(axis=1)).ravel()
+    sums[sums == 0] = 1.0
+    return sparse.diags(1.0 / sums).dot(m).tocsr()
+
+
+def entropy_similarity(Q, L):
+    """Dense (nq, nl) entropy similarity in [0, 1] between L1-normalised rows.
+
+    S = sum over shared bins [(a+b)ln(a+b) - a ln a - b ln b] / ln 4
+    (equivalent to 1 - (2 H(AB) - H(A) - H(B)) / ln 4).
+    """
+    nq, nl = Q.shape[0], L.shape[0]
+    out = np.zeros((nq, nl), dtype=np.float32)
+    if nl == 0 or L.nnz == 0:
+        return out
+    row_ids = np.repeat(np.arange(nl), np.diff(L.indptr))
+    b = L.data
+    cols = L.indices
+    blnb = b * np.log(b)
+    buf = np.zeros(Q.shape[1])
+    for i in range(nq):
+        lo, hi = Q.indptr[i], Q.indptr[i + 1]
+        if lo == hi:
+            continue
+        qc, qv = Q.indices[lo:hi], Q.data[lo:hi]
+        buf[qc] = qv
+        a = buf[cols]
+        m = a > 0
+        if m.any():
+            aa, bb = a[m], b[m]
+            ab = aa + bb
+            g = ab * np.log(ab) - aa * np.log(aa) - blnb[m]
+            out[i] = np.bincount(row_ids[m], weights=g, minlength=nl) / LN4
+        buf[qc] = 0.0
+    return out

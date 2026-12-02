@@ -17,7 +17,7 @@ from pathlib import Path
 
 from massspectra import VERSION, PROJECT
 from massspectra.config import Config
-from massspectra.data import open_sources
+from massspectra.data import load_external_pool, open_sources
 from massspectra.diagnostics import diagnose, summarize
 from massspectra.metric import mrr_at_k
 from massspectra.pipeline import predict, rank, validate, validation_contexts
@@ -41,8 +41,11 @@ def cmd_inspect(args, cfg):
 def cmd_validate(args, cfg):
     d, train, _ = open_sources(args.data_dir)
     t0 = time.time()
-    res, ctxs, truth = validate(train, cfg, n_mols=args.n_mols, mode=args.mode,
-                                instrument=args.instrument or None, ingest_lib=args.ingest_lib)
+    ext = load_external_pool(cfg.external_pool, d)
+    mode = args.mode or ("all" if ext is not None else "both")
+    res, ctxs, truth = validate(train, cfg, n_mols=args.n_mols, mode=mode,
+                                instrument=args.instrument or None, ingest_lib=args.ingest_lib,
+                                external=ext)
     out = ROOT / "runs"
     out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -50,9 +53,12 @@ def cmd_validate(args, cfg):
         d = diagnose(ctx, truth, cfg)
         d.to_csv(out / f"diag_{m}_{stamp}.csv", index=False)
         print(f"[diagnose:{m}]\n{summarize(d, cfg.top_k)}")
-    if len(res) == 2:
-        b = args.blend * res["library"]["mrr@25"] + (1 - args.blend) * res["unseen"]["mrr@25"]
-        print(f"[validate] blend({args.blend:g} library) mrr@25={b:.4f}")
+    other = "novel" if "novel" in res else "unseen"
+    if "library" in res and other in res:
+        b = args.blend * res["library"]["mrr@25"] + (1 - args.blend) * res[other]["mrr@25"]
+        print(f"[validate] blend({args.blend:g} library + {1 - args.blend:g} {other}) mrr@25={b:.4f}")
+        if other == "unseen":
+            print("[validate] note: without an external pool 'unseen' over-rewards w_nospec")
     rec = {"version": VERSION, "config": cfg.as_dict(), "n_mols": args.n_mols,
            "results": res, "seconds": round(time.time() - t0)}
     (out / f"validate_{stamp}.json").write_text(json.dumps(rec, indent=2))
@@ -62,8 +68,11 @@ def cmd_validate(args, cfg):
 def cmd_sweep(args, cfg):
     """Prepare validation once, then re-rank over a grid of scoring weights."""
     d, train, _ = open_sources(args.data_dir)
-    ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols, mode="both",
-                                      instrument=args.instrument or None)
+    ext = load_external_pool(cfg.external_pool, d)
+    ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols,
+                                      mode="all" if ext is not None else "both",
+                                      instrument=args.instrument or None, external=ext)
+    other = "novel" if "novel" in ctxs else "unseen"
     names, values = [], []
     for g in args.grid:
         k, _, v = g.partition("=")
@@ -72,12 +81,14 @@ def cmd_sweep(args, cfg):
     rows = []
     for combo in itertools.product(*values):
         c = Config(**cfg.as_dict()).update([f"{n}={v}" for n, v in zip(names, combo)])
-        lib_s = mrr_at_k(rank(ctxs["library"], c)[1], truth, c.top_k)["mrr@25"]
-        uns_s = mrr_at_k(rank(ctxs["unseen"], c)[1], truth, c.top_k)["mrr@25"]
-        rows.append(dict(zip(names, combo), library=lib_s, unseen=uns_s,
-                         blend=args.blend * lib_s + (1 - args.blend) * uns_s))
+        r = dict(zip(names, combo))
+        for m, ctx in ctxs.items():
+            r[m] = mrr_at_k(rank(ctx, c)[1], truth, c.top_k)["mrr@25"]
+        r["blend"] = args.blend * r["library"] + (1 - args.blend) * r[other]
+        rows.append(r)
     import pandas as pd
     tab = pd.DataFrame(rows).sort_values("blend", ascending=False)
+    print(f"blend = {args.blend:g} library + {1 - args.blend:g} {other}")
     print(tab.head(args.show).to_string(index=False, float_format=lambda x: f"{x:.4f}"))
     out = ROOT / "runs"
     out.mkdir(exist_ok=True)
@@ -90,7 +101,7 @@ def cmd_sweep(args, cfg):
 def cmd_predict(args, cfg):
     d, train, test = open_sources(args.data_dir)
     test_df = test.read(test.columns)
-    sub, _ = predict(test_df, train, cfg)
+    sub, _ = predict(test_df, train, cfg, external=load_external_pool(cfg.external_pool, d))
     out = Path(args.out)
     write_submission(sub, out)
     probs = check_submission(out, test_df["molecule_id"].unique())
@@ -117,7 +128,8 @@ def main(argv=None):
     sub.add_parser("inspect")
     v = sub.add_parser("validate")
     v.add_argument("--n-mols", type=int, default=300)
-    v.add_argument("--mode", choices=["library", "unseen", "both"], default="both")
+    v.add_argument("--mode", choices=["library", "unseen", "novel", "both", "all"], default=None,
+                   help="default: all with an external pool, else both")
     v.add_argument("--instrument", default="timsTOF", help="'' for all instruments")
     v.add_argument("--ingest-lib", default=None)
     v.add_argument("--blend", type=float, default=0.25, help="share of class-1-like molecules")

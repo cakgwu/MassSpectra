@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from .pipeline import score
+from .pipeline import direct_score, score
 
 
 def diagnose(ctx, truth, cfg):
@@ -17,13 +17,13 @@ def diagnose(ctx, truth, cfg):
         s = score(f, ctx, cfg)
         r = {"molecule_id": mol, "true_ik14": true_key, "n_candidates": len(keys),
              "in_candidates": bool(len(hit)), "rank": 0, "true_has_spec": False,
-             "true_direct": np.nan, "true_analog": np.nan, "best_direct": float(f["direct"].max(initial=0)),
+             "true_direct": np.nan, "true_analog": np.nan, "best_direct": float(direct_score(f, cfg).max(initial=0)),
              "top_score": float(s.max(initial=0))}
         if len(hit):
             j = hit[0]
             r["rank"] = int((s > s[j]).sum()) + 1
             r["true_has_spec"] = bool(f["has_spec"][j])
-            r["true_direct"] = float(f["direct"][j])
+            r["true_direct"] = float(direct_score(f, cfg)[j])
             r["true_analog"] = float(f["analog"][j])
         rows.append(r)
     return pd.DataFrame(rows)

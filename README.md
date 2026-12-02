@@ -11,51 +11,62 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.0 | Mass match + fragment/neutral-loss cosine library baseline | — |
 | V1.1 | Row-number spectrum IDs for train.parquet (fixes validation) | 0.6165 (local, library) |
 | V1.1 | First Kaggle submission (hidden test set) | 0.154 Kaggle |
-| V1.2 | Analog channel (global spectral index + fingerprint Tanimoto), miss diagnostics, weight sweep | pending |
-| V1.2.1 | Notebook installs RDKit offline from an attached wheel dataset | pending |
+| V1.2 | Analog channel (global spectral index + fingerprint Tanimoto), miss diagnostics, weight sweep | — |
+| V1.2.1 | Notebook installs RDKit offline from an attached wheel dataset; `w_analog=0.5` | 0.151 Kaggle |
+| V1.2.1 | Sweep: `w_analog` 0 → 8 on 300 molecules | 0.590 → 0.753 (local, library) |
+| V1.3 | External candidate pool (COCONUT), spectral entropy similarity, `novel` validation mode, `w_analog=8` | pending |
 
-Local scores come from `python main.py validate --n-mols 100`, in **library** mode: held-out spectra of a structure that still has other spectra in the library (≈ class 1). The same run scores 0.0098 in **unseen** mode (all spectra of the structure removed, structure kept in the pool; ≈ class 2). Kaggle scores are added as submissions complete.
+Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
 ## Approach
 
 1. **Neutral mass.** Each spectrum's neutral mass M comes from `precursor_mz` and the adduct, using exact monoisotopic masses and no RDKit. Each molecule takes the median over its spectra.
-2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. The pool keeps structures within 30 ppm, at most 300, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
+2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. An optional **external pool** (`external_pool.parquet`, built from COCONUT 2.0 by `scripts/build_pool.py`) adds structures with no spectra. The pool keeps structures within 30 ppm, at most 500, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
 3. **Library.** Only the candidates' spectra are read from `train.parquet`, in batches, with at most 64 per structure.
-4. **Similarity.** Binned (0.01 Da), sqrt-weighted, L2-normalised sparse vectors. Fragment cosine plus neutral-loss cosine (precursor − fragment), within the same polarity only. The query side also fills the neighbouring bin, to soften bin-edge splits.
-5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each. Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits) when RDKit is present; otherwise hashed SMILES n-grams.
-6. **Ranking.** Direct match (0.6 · max + 0.4 · mean of the best match per query spectrum), plus `w_analog` · analog, plus small bonuses for low ppm error and many library spectra, plus `w_nospec` for candidates with no library spectra.
-7. **Submit.** The top 25 unique InChIKey14s are written as their training SMILES, joined by `;`. `scripts/build_notebook.py` embeds the package in `kaggle/massspectra.ipynb`. Kaggle reruns it with internet off on the hidden test set (≈400 molecules, ≈1,500 Bruker timsTOF spectra).
+4. **Direct similarity.** (a) Cosine: binned (0.01 Da), sqrt-weighted, L2-normalised; fragment plus neutral-loss (precursor − fragment); the query side also fills the neighbouring bin. (b) Weighted spectral entropy similarity (0.02 Da bins, L1-normalised). Both compare within the same polarity only. Direct = (1 − `w_ent`) · cosine + `w_ent` · entropy, each aggregated as 0.6 · max + 0.4 · mean of the best match per query spectrum.
+5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
+6. **Ranking.** Direct + `w_analog` · analog + small bonuses for low ppm error and many library spectra + `w_nospec` for candidates with no library spectra.
+7. **Submit.** The top 25 unique InChIKey14s are written as their SMILES, joined by `;`. `scripts/build_notebook.py` embeds the package in `kaggle/massspectra.ipynb`. Kaggle reruns it with internet off on the hidden test set (≈400 molecules, ≈1,500 Bruker timsTOF spectra).
+
+**Validation modes**
+
+- **library:** held-out spectra only; the structure keeps other spectra in the library (≈ class 1).
+- **unseen:** all spectra of the structure removed; the structure stays in the pool. Diagnostic only.
+- **novel:** all spectra removed, and the structure dropped from the training-derived pool. It is a candidate only if the external pool holds it (≈ class 2). Runs when an external pool is present.
+- **blend:** 0.25 · library + 0.75 · novel (or unseen without a pool). The 0.25 is the class-1 share implied by the first Kaggle score.
 
 ## Findings
 
-- Spectral matching works when the structure has library spectra: MRR@25 0.617, top-1 50 %, hit@25 79 % (library mode).
-- Mass alone cannot separate isomers. A median of 187 candidates sit within 30 ppm, so unseen mode scores 0.010. Class 2 and class 3 need structural evidence, not mass.
-- 21 % of library-mode molecules miss the top 25 despite having library spectra. Suspected causes: remaining spectra in the other polarity, a different instrument, or the 300-candidate cap.
+- Spectral matching works when the structure has library spectra: MRR@25 0.617, top-1 50 %, hit@25 79 % (library mode, V1.1).
+- Mass alone cannot separate isomers. A median of 155–187 candidates sit within 30 ppm.
+- 21 % of library-mode molecules missed the top 25 in V1.1 despite having library spectra. Suspected causes: remaining spectra in the other polarity, a different instrument, or the candidate cap.
+- The analog channel lifts library mode from 0.590 to 0.753 (`w_analog` 0 → 8). Gains flatten past 5 (0.750) and 12 (0.755).
+- `w_nospec` looked strong (unseen 0.31 → 0.65) but leaked the answer. Every training structure has spectra, so with its spectra removed the true structure was almost the only spectrum-less candidate. On Kaggle, class-2 structures are not in a training-only pool at all. The `novel` mode plus an external pool replaces that test.
+- Kaggle 0.154 against local library 0.617: the hidden test set is mostly molecules without library spectra (class 2/3). Candidate coverage, not spectral matching, limits the score.
 - `train.parquet` has no `spectrum_id` column. The 0-based row number serves as a stable ID.
-- The visible `test.parquet` is a dummy copy of training spectra. Local `predict` output checks the format only; its score means nothing.
-- Kaggle 0.154 against local library 0.617: the hidden test set is mostly molecules without library spectra (class 2/3). The gap is structural evidence, not spectral matching.
-- Validation is cheap: about 10 s per mode for 100 molecules (≈136 k library spectra read in 7 s). Weight sweeps are practical.
+- The visible `test.parquet` is a dummy copy of training spectra. Local `predict` output checks the format only.
+- Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 
 ## Tooling
 
 | Command | Purpose |
 |---|---|
 | `inspect` | Schema, row counts, test adducts, spectra per molecule |
-| `validate` | Local MRR@25 on held-out training structures (`--mode library`, `unseen`, `both`; `--n-mols`); per-molecule miss diagnostics in `runs/diag_*.csv`; blend score (`--blend`, default 0.25 library) |
-| `sweep` | Prepare validation once, then re-rank over weight grids (`--grid w_analog=0,0.5,1`); results in `runs/sweep_*.csv` |
+| `validate` | Local MRR@25 on held-out training structures (`--mode library`, `unseen`, `novel`, `both`, `all`; `--n-mols`); miss diagnostics in `runs/diag_*.csv`; blend score (`--blend`) |
+| `sweep` | Prepare validation once, then re-rank over weight grids (`--grid w_ent=0,0.5,1`); results in `runs/sweep_*.csv` |
 | `predict` | Ranked SMILES for test.parquet → `submission.csv` |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
-| `--set name=value` | Override any `Config` field (tolerances, bin width, weights) |
+| `--set name=value` | Override any `Config` field (tolerances, bins, weights, `external_pool`) |
+| `scripts/build_pool.py` | COCONUT CSV → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
-| `tests/test_synthetic.py` | Adduct mass checks and a synthetic end-to-end run |
+| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode |
 
 ## Environment
 
 - Python 3.10+ (`.venv`), PyCharm 2025.2.6.2, Windows 11
-- numpy, pandas, pyarrow, scipy
-- Optional: RDKit 2026.03.3 (pinned by the competition), for Morgan fingerprints in the analog channel and for `smiles_to_ik14`. Without it, SMILES n-gram fingerprints are used.
-- Kaggle image has no RDKit: attach a private dataset with the Linux `rdkit` wheel; the notebook installs it offline.
+- numpy, pandas, pyarrow, scipy; RDKit (Morgan fingerprints, `build_pool.py`, `smiles_to_ik14`)
+- Kaggle: Python 3.13, no RDKit in the image. The notebook installs the wheel from the versioned dataset `christianakenyeres/rdkit-2026-9-3-wheel`. The external pool is attached as a second versioned dataset.
 - CPU only for now. Kaggle notebook: internet off, GPU T4 accelerator to meet the code requirements.
 
 ## Acknowledgements
@@ -64,10 +75,14 @@ Data:
 
 - Enveda, CASMI 2026 competition dataset (train/test spectra, including the Enveda-180 library), via Kaggle.
 - The public spectral libraries combined into `train.parquet` (credited per spectrum in `ingest_lib`).
+- COCONUT 2.0, Collection of Open Natural Products (CC0). Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). *Nucleic Acids Research, 53*(D1), D634–D643.
+- RDKit (BSD 3-Clause), redistributed unmodified as a Kaggle wheel dataset.
 
 Methods and ideas (no code copied):
 
 - Stein & Scott (1994): dot-product (cosine) spectral library search.
+- Li, Y., Kind, T., Folz, J., Vaniya, A., Mehta, S. S., & Fiehn, O. (2021). Spectral entropy outperforms MS/MS dot product similarity for small-molecule compound identification. *Nature Methods, 18*, 1524–1531.
+- Dlugas, H., Zhang, X., Bao, J., Li, J., Kato, I., & Kim, S. (2026). PyCompound: spectral-library matching with entropy-based and composite similarity measures.
 - Rogers & Hahn (2010): extended-connectivity (Morgan) fingerprints; Tanimoto similarity for structure comparison.
 - CASMI contest series: candidate retrieval by precursor mass and ranking by spectral evidence.
 

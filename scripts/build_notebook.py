@@ -31,8 +31,8 @@ def build(out=ROOT / "kaggle" / "massspectra.ipynb"):
     cells = [md(
         f"# MassSpectra V{VERSION}\n"
         "Enveda CASMI 2026 - Molecule ID From Mass Spectra.\n\n"
-        "Mass-matched candidates from the training structures, ranked by fragment and "
-        "neutral-loss cosine against their library spectra. Internet off; "
+        "Mass-matched candidates (training structures + optional external pool), ranked by "
+        "cosine + entropy similarity to library spectra and by analog fingerprint similarity. Internet off; "
         "writes `/kaggle/working/submission.csv`.\n"),
         code(
             "# RDKit is not in the Kaggle image. Attach a dataset holding the Linux wheel\n"
@@ -61,14 +61,15 @@ def build(out=ROOT / "kaggle" / "massspectra.ipynb"):
         "import sys, time\n"
         "sys.path.insert(0, '/kaggle/working')\n"
         "from massspectra.config import Config\n"
-        "from massspectra.data import open_sources\n"
+        "from massspectra.data import load_external_pool, open_sources\n"
         "from massspectra.pipeline import predict\n"
         "from massspectra.submission import write_submission, check_submission\n\n"
         "cfg = Config()          # edit weights here, e.g. cfg.ppm_tol = 8\n"
         "data_dir, train, test = open_sources()\n"
         "print('data:', data_dir)\n"
         "test_df = test.read(test.columns)\n"
-        "sub, _ = predict(test_df, train, cfg)\n"
+        "external = load_external_pool(cfg.external_pool)   # attach a dataset with external_pool.parquet\n"
+        "sub, _ = predict(test_df, train, cfg, external=external)\n"
         "write_submission(sub, '/kaggle/working/submission.csv')\n"
         "print(check_submission('/kaggle/working/submission.csv', test_df['molecule_id'].unique()) or 'submission OK')\n"
         "sub.head()\n"))

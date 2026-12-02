@@ -143,6 +143,41 @@ class FrameSource:
             yield self.df.iloc[s:s + batch_size][cols].reset_index(drop=True)
 
 
+EXTERNAL_COLUMNS = ["inchikey14", "normalized_smiles", "molecular_formula", "mass"]
+
+
+def find_external_pool(setting="auto", data_dir=None):
+    """Path to external_pool.parquet, or None. setting: 'auto', '' (off) or a path."""
+    if not setting:
+        return None
+    if setting != "auto":
+        p = Path(setting)
+        if not p.exists():
+            raise FileNotFoundError(f"external pool not found: {p}")
+        return p
+    tries = [Path(data_dir) / "external_pool.parquet" if data_dir else None,
+             PROJECT_ROOT / "data" / "external_pool.parquet",
+             PROJECT_ROOT / "external_pool.parquet"]
+    for t in tries:
+        if t and t.exists():
+            return t
+    hits = sorted(glob.glob("/kaggle/input/**/external_pool.parquet", recursive=True))
+    return Path(hits[0]) if hits else None
+
+
+def load_external_pool(setting="auto", data_dir=None, log=print):
+    p = find_external_pool(setting, data_dir)
+    if p is None:
+        log("[external] no external_pool.parquet found - training structures only")
+        return None
+    df = pd.read_parquet(p)
+    missing = [c for c in EXTERNAL_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(f"{p} lacks columns {missing}")
+    log(f"[external] {len(df):,} structures from {p}")
+    return df
+
+
 def open_sources(data_dir=None):
     d = find_data_dir(data_dir)
     return d, ParquetSource(d / "train.parquet"), ParquetSource(d / "test.parquet")

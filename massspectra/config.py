@@ -8,7 +8,7 @@ class Config:
     # --- candidate retrieval (mass match against training structures) ---
     ppm_tol: float = 10.0            # primary precursor tolerance
     ppm_max: float = 30.0            # widest window searched
-    max_candidates: int = 300        # per molecule, nearest in mass first
+    max_candidates: int = 500        # per molecule, nearest in mass first
     top_k: int = 25                  # guesses written per molecule (max 25)
     max_lib_spectra: int = 64        # library spectra kept per candidate structure
 
@@ -37,8 +37,16 @@ class Config:
     analog_power: float = 3.0        # neighbour weight = score ** power
     fp_method: str = "auto"          # auto | rdkit | ngram
     fp_bits: int = 2048
-    w_analog: float = 0.5            # weight of neighbour-weighted Tanimoto
+    w_analog: float = 8.0            # weight of neighbour-weighted Tanimoto (sweep V1.2.1)
     w_nospec: float = 0.0            # bonus for candidates with no library spectra
+                                     # (tune only with an external pool + 'novel' mode)
+
+    # --- spectral entropy (V1.3) ---
+    w_ent: float = 0.5               # direct = (1-w_ent)*cosine + w_ent*entropy
+    ent_bin_width: float = 0.02      # Da
+
+    # --- external candidate pool (V1.3) ---
+    external_pool: str = "auto"      # auto | '' (off) | path to external_pool.parquet
 
     # --- I/O ---
     batch_size: int = 250_000        # parquet batch rows for filtered reads

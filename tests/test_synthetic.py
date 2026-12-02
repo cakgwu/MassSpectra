@@ -97,7 +97,62 @@ def test_end_to_end():
     return res
 
 
+def test_entropy_identity():
+    from massspectra.spectra import entropy_vectors, entropy_similarity
+    E = entropy_vectors([[100.0, 150.0], [100.0, 150.0], [300.0]], [[1, .4], [1, .4], [1]], [400] * 3, Config())
+    S = entropy_similarity(E[:1], E)
+    assert abs(S[0, 0] - 1) < 1e-6 and abs(S[0, 1] - 1) < 1e-6 and S[0, 2] == 0
+
+
+
+
+def synth_external(df, seed=1, n_decoys=600):
+    """Spectrum-less structures: decoy isomers at the training formulas + half the real structures."""
+    rng = np.random.default_rng(seed)
+    forms = df["molecular_formula"].unique()
+    dec = pd.DataFrame({
+        "inchikey14": [f"EXT{i:011d}" for i in range(n_decoys)],
+        "normalized_smiles": [SCAFFOLDS[i % len(SCAFFOLDS)] + "S" * (i % 4) + "Cl" * (i % 2)
+                              for i in range(n_decoys)],
+        "molecular_formula": rng.choice(forms, n_decoys),
+    })
+    real = df.drop_duplicates("inchikey14")[["inchikey14", "normalized_smiles", "molecular_formula"]]
+    real = real.sample(frac=0.5, random_state=seed)
+    ext = pd.concat([dec, real], ignore_index=True)
+    ext["mass"] = ext["molecular_formula"].map(formula_mass)
+    return ext
+
+
+def test_external_and_novel():
+    from massspectra.pipeline import rank
+    from massspectra.metric import mrr_at_k
+    df = synth().drop(columns=["spectrum_id"])
+    src = FrameSource(df)
+    ext = synth_external(df)
+    res, ctxs, truth = validate(src, Config(), n_mols=60, mode="all", external=ext,
+                                log=lambda *a: None)
+    lib = ctxs["novel"]["lib"]
+    assert lib.is_external.sum() > 0
+    in_pool = sum(t in set(lib.ik14) for t in truth.values())
+    # novel: a truth can only be found if the external pool holds it
+    assert res["novel"]["hit@25"] <= in_pool / len(truth) + 1e-9, (res["novel"], in_pool)
+    # with many spectrum-less decoys, w_nospec no longer hands over the answer
+    leak = Config().update(["w_nospec=0.3"])
+    m_novel = mrr_at_k(rank(ctxs["novel"], leak)[1], truth)["mrr@25"]
+    assert m_novel < 0.9, m_novel
+    for k in ("library", "unseen", "novel"):
+        print(f"{k:8s} {res[k]}")
+    print(f"truth in pool (novel): {in_pool}/{len(truth)}; novel mrr with w_nospec=0.3: {m_novel:.4f}")
+    # entropy weight is a pure re-rank (sweepable)
+    for w in (0, 0.5, 1):
+        c = Config().update([f"w_ent={w}"])
+        print(f"w_ent={w}: library {mrr_at_k(rank(ctxs['library'], c)[1], truth)['mrr@25']:.4f}")
+    return res
+
+
 if __name__ == "__main__":
     test_adduct_math()
-    print("adduct math OK")
+    test_entropy_identity()
+    print("adduct math + entropy OK")
     print(test_end_to_end())
+    test_external_and_novel()

@@ -15,10 +15,20 @@ class Library:
         self.ik14 = s["inchikey14"].to_numpy()
         self.smiles = s["normalized_smiles"].to_numpy()
         self.n_spectra = s["n_spectra"].to_numpy()
+        self.is_external = s["is_external"].to_numpy() if "is_external" in s else np.zeros(len(s), bool)
         self.key_index = pd.Index(self.ik14)
 
     @classmethod
-    def build(cls, train_source, exclude_spectrum_ids=None, log=print):
+    def build(cls, train_source, exclude_spectrum_ids=None, external=None, drop_ik14=None,
+              log=print):
+        """Training structures (+ optional external pool).
+
+        exclude_spectrum_ids: spectra that do not count towards n_spectra.
+        external: DataFrame (inchikey14, normalized_smiles, molecular_formula, mass);
+                  structures not in training join with n_spectra = 0.
+        drop_ik14: training structures removed from the pool (they stay only if
+                   the external pool also holds them) - the 'novel' validation mode.
+        """
         meta = train_source.read(STRUCTURE_COLUMNS)
         log(f"[library] {len(meta):,} training spectra")
         if exclude_spectrum_ids is not None and len(exclude_spectrum_ids):
@@ -37,7 +47,18 @@ class Library:
         s["mass"] = s["molecular_formula"].map(fm).astype(float)
         bad = s["mass"].isna().sum()
         s = s[s["mass"].notna()]
+        s["is_external"] = False
         log(f"[library] {len(s):,} unique structures (InChIKey14); {bad:,} skipped (formula)")
+        if drop_ik14:
+            before = len(s)
+            s = s[~s["inchikey14"].isin(set(drop_ik14))]
+            log(f"[library] dropped {before - len(s):,} held-out training structures")
+        if external is not None and len(external):
+            ext = external[["inchikey14", "normalized_smiles", "molecular_formula", "mass"]]
+            ext = ext[~ext["inchikey14"].isin(set(s["inchikey14"]))].drop_duplicates("inchikey14")
+            ext = ext.assign(n_spectra=0, is_external=True)
+            s = pd.concat([s, ext], ignore_index=True)
+            log(f"[library] + {len(ext):,} external structures -> {len(s):,} candidates")
         return cls(s)
 
     def candidates(self, mass, cfg):
