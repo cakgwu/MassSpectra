@@ -69,16 +69,11 @@ class ParquetSource:
             df.insert(0, "spectrum_id", np.arange(len(df), dtype=np.int64))
         return df[want]
 
-    def read_filtered(self, columns, key, values, batch_size=250_000):
-        """Rows where `key` is in `values`, read batch by batch."""
+    def _batches(self, cols, batch_size):
+        """Arrow record batches in file order, with row-number spectrum_id if needed."""
         import pyarrow as pa
-        import pyarrow.compute as pc
-        cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.columns]
         real = [c for c in cols if c in self._real] or self._real[:1]
         add_id = self._synth_id and "spectrum_id" in cols
-        value_set = pa.array(sorted(set(values)))
-        cast_cache = {}
-        parts = []
         offset = 0
         for batch in self._file.iter_batches(batch_size=batch_size, columns=real):
             n = batch.num_rows
@@ -87,6 +82,23 @@ class ParquetSource:
                 batch = pa.RecordBatch.from_arrays(
                     list(batch.columns) + [ids], names=list(batch.schema.names) + ["spectrum_id"])
             offset += n
+            yield batch
+
+    def iter_frames(self, columns, batch_size=250_000):
+        """Whole file as a sequence of DataFrames (full-pass builds)."""
+        cols = [c for c in dict.fromkeys(columns) if c in self.columns]
+        for batch in self._batches(cols, batch_size):
+            yield batch.to_pandas()[cols]
+
+    def read_filtered(self, columns, key, values, batch_size=250_000):
+        """Rows where `key` is in `values`, read batch by batch."""
+        import pyarrow as pa
+        import pyarrow.compute as pc
+        cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.columns]
+        value_set = pa.array(sorted(set(values)))
+        cast_cache = {}
+        parts = []
+        for batch in self._batches(cols, batch_size):
             col = batch.column(batch.schema.get_field_index(key))
             if pa.types.is_dictionary(col.type):
                 col = col.cast(col.type.value_type)
@@ -124,6 +136,11 @@ class FrameSource:
     def read_filtered(self, columns, key, values, batch_size=None):
         cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.df.columns]
         return self.df.loc[self.df[key].isin(set(values)), cols].reset_index(drop=True)
+
+    def iter_frames(self, columns, batch_size=250_000):
+        cols = [c for c in dict.fromkeys(columns) if c in self.df.columns]
+        for s in range(0, len(self.df), batch_size):
+            yield self.df.iloc[s:s + batch_size][cols].reset_index(drop=True)
 
 
 def open_sources(data_dir=None):

@@ -28,6 +28,18 @@ class Config:
     w_ppm: float = 0.08              # bonus for small precursor error
     w_prior: float = 0.04            # bonus for structures with many library spectra
 
+    # --- analog channel (V1.2) ---
+    use_analog: bool = True          # build the global index and score analogs
+    index_per_structure: int = 2     # spectra kept per (structure, polarity)
+    index_max_peaks: int = 30        # peaks per indexed spectrum
+    index_top_rows: int = 300        # best index rows kept per query spectrum
+    analog_neighbors: int = 10       # neighbour structures per molecule
+    analog_power: float = 3.0        # neighbour weight = score ** power
+    fp_method: str = "auto"          # auto | rdkit | ngram
+    fp_bits: int = 2048
+    w_analog: float = 0.5            # weight of neighbour-weighted Tanimoto
+    w_nospec: float = 0.0            # bonus for candidates with no library spectra
+
     # --- I/O ---
     batch_size: int = 250_000        # parquet batch rows for filtered reads
     seed: int = 42

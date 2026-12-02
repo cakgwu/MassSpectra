@@ -15,6 +15,7 @@ class Library:
         self.ik14 = s["inchikey14"].to_numpy()
         self.smiles = s["normalized_smiles"].to_numpy()
         self.n_spectra = s["n_spectra"].to_numpy()
+        self.key_index = pd.Index(self.ik14)
 
     @classmethod
     def build(cls, train_source, exclude_spectrum_ids=None, log=print):

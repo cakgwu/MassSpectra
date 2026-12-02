@@ -1,19 +1,22 @@
-"""Predict (test -> ranked SMILES) and local validation (held-out training structures)."""
+"""Predict (test -> ranked SMILES) and local validation (held-out training structures).
+
+prepare() does the expensive work once: candidates, direct spectral
+similarity, analog neighbours and fingerprints. rank() turns those features
+into a ranked list with the scoring weights, so weight sweeps are cheap.
+"""
 
 import time
 
 import numpy as np
 import pandas as pd
 
+from .analog import AnalogIndex, is_positive
 from .chem import TEST_ADDUCTS, neutral_mass
 from .data import SPECTRUM_COLUMNS, TEST_COLUMNS
+from .fingerprints import fingerprints, resolve_method, tanimoto
 from .library import Library
 from .metric import mrr_at_k
 from .spectra import vectorize
-
-
-def _is_positive(modes):
-    return np.array([not str(m).lower().startswith("n") for m in modes], dtype=bool)
 
 
 def molecule_masses(test_df):
@@ -24,8 +27,9 @@ def molecule_masses(test_df):
     return pd.Series(nm, index=test_df.index).groupby(test_df["molecule_id"]).median()
 
 
-def predict(test_df, train_source, cfg, exclude_spectrum_ids=None, library=None, log=print):
-    """Return (submission_df, {molecule_id: [ik14, ...]})."""
+def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=None,
+            library=None, index=None, log=print):
+    """Return a context dict with per-molecule feature arrays."""
     t0 = time.time()
     lib = library or Library.build(train_source, exclude_spectrum_ids, log=log)
     test_df = test_df.reset_index(drop=True)
@@ -50,7 +54,7 @@ def predict(test_df, train_source, cfg, exclude_spectrum_ids=None, library=None,
     log(f"[predict] {len(spec):,} library spectra loaded ({time.time() - t0:.0f}s)")
     Lf, Ln = vectorize(spec["ms2_mzs"], spec["ms2_normalized_intensities"],
                        spec["precursor_mz"].to_numpy(float), cfg, spread=False)
-    lib_pos = _is_positive(spec["ionization_mode"])
+    lib_pos = is_positive(spec["ionization_mode"])
     keys = spec["inchikey14"].to_numpy()
     bounds = {}
     if len(keys):
@@ -62,47 +66,106 @@ def predict(test_df, train_source, cfg, exclude_spectrum_ids=None, library=None,
     # 3) query spectra
     Qf, Qn = vectorize(test_df["ms2_mzs"], test_df["ms2_normalized_intensities"],
                        test_df["precursor_mz"].to_numpy(float), cfg, spread=cfg.query_spread)
-    q_pos = _is_positive(test_df["ionization_mode"])
+    q_pos = is_positive(test_df["ionization_mode"])
     groups = test_df.groupby("molecule_id", sort=False).indices
 
-    max_n = max(1, int(lib.n_spectra.max()) if len(lib.n_spectra) else 1)
+    # 4) direct channel: query vs each candidate's own library spectra
     wsum = cfg.w_frag + cfg.w_nl
-    rows_out, ranked = [], {}
+    feats = {}
     for mol, qi in groups.items():
         idx, ppm = cands.get(mol, (np.zeros(0, int), np.zeros(0)))
-        sim = np.zeros(len(idx))
-        has, rows, starts = [], [], []
+        direct = np.zeros(len(idx))
+        has = np.zeros(len(idx), dtype=bool)
+        cols, rows, starts = [], [], []
         for j, k in enumerate(lib.ik14[idx]):
             b = bounds.get(k)
             if b:
-                has.append(j)
+                cols.append(j)
                 starts.append(len(rows))
                 rows.extend(range(b[0], b[1]))
-        if has:
+        if cols:
             rows = np.asarray(rows)
             S = (cfg.w_frag * (Qf[qi] @ Lf[rows].T).toarray()
                  + cfg.w_nl * (Qn[qi] @ Ln[rows].T).toarray()) / wsum
             S[q_pos[qi][:, None] != lib_pos[rows][None, :]] = 0.0
             best = np.maximum.reduceat(S, np.asarray(starts), axis=1)
-            sim[has] = cfg.w_max * best.max(0) + (1 - cfg.w_max) * best.mean(0)
-        score = (sim
-                 + cfg.w_ppm * np.exp(-(ppm / cfg.ppm_tol) ** 2)
-                 + cfg.w_prior * np.log1p(lib.n_spectra[idx]) / np.log1p(max_n))
-        order = np.argsort(-score, kind="stable")[: cfg.top_k]
-        sel = idx[order]
+            direct[cols] = cfg.w_max * best.max(0) + (1 - cfg.w_max) * best.mean(0)
+            has[cols] = True
+        feats[mol] = {"idx": idx, "ppm": ppm, "direct": direct, "has_spec": has,
+                      "analog": np.zeros(len(idx))}
+    log(f"[predict] direct channel done ({time.time() - t0:.0f}s)")
+
+    # 5) analog channel: neighbours from the global index, fingerprint Tanimoto
+    if cfg.use_analog:
+        if index is None:
+            index = AnalogIndex.build(train_source, lib, cfg, exclude_spectrum_ids, log=log)
+        excl = None
+        if exclude_ik14 is not None and len(exclude_ik14):
+            e = index.key_index.get_indexer(list(exclude_ik14))
+            excl = np.unique(e[e >= 0])
+        neigh = {}
+        for mol, qi in groups.items():
+            keys_n, sc = index.neighbours(Qf[qi], Qn[qi], q_pos[qi], cfg, excl)
+            pos_n = lib.key_index.get_indexer(keys_n)
+            neigh[mol] = (pos_n[pos_n >= 0].astype(np.int64), sc[pos_n >= 0])
+        needed = np.unique(np.concatenate(
+            [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
+            + [np.zeros(0, dtype=np.int64)]).astype(np.int64))
+        method = resolve_method(cfg.fp_method)
+        fps = fingerprints(lib.smiles[needed], method, cfg.fp_bits)
+        row_of = {int(k): i for i, k in enumerate(needed)}
+        log(f"[analog] fingerprints: {len(needed):,} structures, method={method} "
+            f"({time.time() - t0:.0f}s)")
+        for mol, f in feats.items():
+            n_idx, n_score = neigh.get(mol, (np.zeros(0, int), np.zeros(0)))
+            if len(n_idx) == 0 or len(f["idx"]) == 0:
+                continue
+            A = fps[[row_of[int(i)] for i in f["idx"]]]
+            B = fps[[row_of[int(i)] for i in n_idx]]
+            w = np.maximum(n_score, 0) ** cfg.analog_power
+            if w.sum() > 0:
+                f["analog"] = (tanimoto(A, B) @ w) / w.sum()
+            f["neighbours"] = (n_idx, n_score)
+    log(f"[predict] features done in {time.time() - t0:.0f}s")
+    max_n = max(1, int(lib.n_spectra.max()) if len(lib.n_spectra) else 1)
+    return {"lib": lib, "feats": feats, "order": list(groups), "max_n": max_n}
+
+
+def score(f, ctx, cfg):
+    lib = ctx["lib"]
+    return (f["direct"]
+            + cfg.w_analog * f["analog"]
+            + cfg.w_ppm * np.exp(-(f["ppm"] / cfg.ppm_tol) ** 2)
+            + cfg.w_prior * np.log1p(lib.n_spectra[f["idx"]]) / np.log1p(ctx["max_n"])
+            + cfg.w_nospec * (~f["has_spec"]))
+
+
+def rank(ctx, cfg):
+    """Return (submission_df, {molecule_id: [ik14, ...]})."""
+    lib = ctx["lib"]
+    rows_out, ranked = [], {}
+    for mol in ctx["order"]:
+        f = ctx["feats"][mol]
+        order = np.argsort(-score(f, ctx, cfg), kind="stable")[: cfg.top_k]
+        sel = f["idx"][order]
         ranked[mol] = list(lib.ik14[sel])
         smi = [s for s in lib.smiles[sel] if isinstance(s, str) and s]
         rows_out.append((mol, ";".join(smi) if smi else "C"))
-    sub = pd.DataFrame(rows_out, columns=["molecule_id", "smiles"])
-    log(f"[predict] done in {time.time() - t0:.0f}s")
-    return sub, ranked
+    return pd.DataFrame(rows_out, columns=["molecule_id", "smiles"]), ranked
+
+
+def predict(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=None,
+            library=None, index=None, log=print):
+    ctx = prepare(test_df, train_source, cfg, exclude_spectrum_ids, exclude_ik14,
+                  library, index, log)
+    return rank(ctx, cfg)
 
 
 def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
                     ingest_lib=None, max_spectra=16, log=print):
     """Sample held-out structures that look like the test set.
 
-    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_structures).
+    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_structures, chosen_ik14).
     """
     cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ingest_lib"]
     meta = train_source.read(cols)
@@ -128,20 +191,40 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
     truth = dict(zip(query["molecule_id"], query["inchikey14"]))
     log(f"[validate] {len(truth)} molecules, {len(query)} spectra "
         f"(pool: {len(keys):,} structures after filters)")
-    return query.drop(columns=["inchikey14"]), truth, qids, all_ids
+    return query.drop(columns=["inchikey14"]), truth, qids, all_ids, set(chosen)
+
+
+def validation_contexts(train_source, cfg, n_mols=300, mode="both", instrument="timsTOF",
+                        ingest_lib=None, log=print):
+    """Build prepared contexts for each validation mode.
+
+    library: held-out spectra only (structure keeps other spectra)  ~ class 1
+    unseen : all spectra of the structure removed, structure stays in the pool ~ class 2
+    """
+    query, truth, qids, all_ids, chosen = make_validation(
+        train_source, n_mols, cfg.seed, instrument, ingest_lib, log=log)
+    index = None
+    if cfg.use_analog:
+        lib0 = Library.build(train_source, qids, log=log)
+        index = AnalogIndex.build(train_source, lib0, cfg, qids, log=log)
+    ctxs = {}
+    for m in (("library", "unseen") if mode == "both" else (mode,)):
+        excl = qids if m == "library" else all_ids
+        ctxs[m] = prepare(query, train_source, cfg, exclude_spectrum_ids=excl,
+                          exclude_ik14=chosen if m == "unseen" else None,
+                          library=lib0 if (cfg.use_analog and m == "library") else None,
+                          index=index, log=log)
+    return ctxs, truth
 
 
 def validate(train_source, cfg, n_mols=300, mode="both", instrument="timsTOF",
              ingest_lib=None, log=print):
-    """mode: 'library' (other spectra of the structure stay in the library),
-    'unseen' (all its spectra removed, structure kept in the candidate pool), or 'both'."""
-    query, truth, qids, all_ids = make_validation(
-        train_source, n_mols, cfg.seed, instrument, ingest_lib, log=log)
+    ctxs, truth = validation_contexts(train_source, cfg, n_mols, mode, instrument,
+                                      ingest_lib, log)
     results = {}
-    for m in (("library", "unseen") if mode == "both" else (mode,)):
-        excl = qids if m == "library" else all_ids
-        _, ranked = predict(query, train_source, cfg, exclude_spectrum_ids=excl, log=log)
+    for m, ctx in ctxs.items():
+        _, ranked = rank(ctx, cfg)
         results[m] = mrr_at_k(ranked, truth, cfg.top_k)
         log(f"[validate:{m}] " + "  ".join(
             f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in results[m].items()))
-    return results
+    return results, ctxs, truth

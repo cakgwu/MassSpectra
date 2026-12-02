@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from massspectra import VERSION  # noqa: E402
 
-MODULES = ["__init__", "config", "chem", "data", "spectra", "library",
-           "metric", "submission", "pipeline"]
+MODULES = ["__init__", "config", "chem", "data", "spectra", "library", "fingerprints",
+           "analog", "metric", "submission", "pipeline", "diagnostics"]
 
 
 def code(src):
