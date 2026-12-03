@@ -6,6 +6,8 @@
   python main.py sweep --grid w_ent=0,0.5,1 --grid w_nospec=0,0.1
   python main.py predict                      # writes submission.csv
   python main.py check submission.csv         # rule check before upload
+  python main.py make-testset --name bench400  # fixed Kaggle-shaped benchmark (V1.4)
+  python main.py evaluate --testset bench400   # score it: overall, per class, per slice
 
 Global options (before the command):
   --data-dir PATH     folder with train.parquet / test.parquet
@@ -22,11 +24,13 @@ from pathlib import Path
 import pandas as pd
 
 from massspectra import VERSION, PROJECT
+from massspectra.benchmark import (benchmark_results, evaluate_context,
+                                   make_testset, slice_report)
 from massspectra.config import Config
 from massspectra.data import load_external_pool, open_sources
-from massspectra.diagnostics import diagnose, summarize
+from massspectra.diagnostics import diagnose, predictions_table, results_table, summarize
 from massspectra.metric import mrr_at_k
-from massspectra.pipeline import predict, rank, validate, validation_contexts
+from massspectra.pipeline import prepare, rank, validate, validation_contexts
 from massspectra.submission import write_submission, check_submission
 
 ROOT = Path(__file__).resolve().parent       # project root; runs/ and submission.csv go here
@@ -68,6 +72,11 @@ def cmd_validate(args, cfg):
         dg = diagnose(ctx, truth, cfg)
         dg.to_csv(out / f"diag_{m}_{stamp}.csv", index=False)
         print(f"[diagnose:{m}]\n{summarize(dg, cfg.top_k)}")
+        # Unknown spectrum -> guess -> correct? -> true compound, one row per molecule
+        rt = results_table(ctx, truth, cfg, mode=m)
+        rt.to_csv(out / f"results_{m}_{stamp}.csv", index=False)
+        print(f"[results:{m}] {int(rt['correct'].sum())}/{len(rt)} correct at rank 1 "
+              f"-> runs/results_{m}_{stamp}.csv")
     # Blend approximates the Kaggle mix: class-1 share + the rest from novel/unseen
     other = "novel" if "novel" in res else "unseen"
     if "library" in res and other in res:
@@ -89,11 +98,16 @@ def cmd_sweep(args, cfg):
     """
     d, train, _ = open_sources(args.data_dir)
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
-    ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols,
-                                      mode="all" if ext is not None else "both",
-                                      instrument=args.instrument or None, external=ext,
-                                      sample_from=args.sample_from)
-    other = "novel" if "novel" in ctxs else "unseen"
+    bench = None
+    if args.testset:                                   # sweep on a fixed benchmark
+        ctx, truth, answers, _ = evaluate_context(train, cfg, args.testset, external=ext)
+        bench = (ctx, answers)
+    else:
+        ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols,
+                                          mode="all" if ext is not None else "both",
+                                          instrument=args.instrument or None, external=ext,
+                                          sample_from=args.sample_from)
+        other = "novel" if "novel" in ctxs else "unseen"
     # --grid name=v1,v2,... -> parallel lists of names and value lists
     names, values = [], []
     for g in args.grid:
@@ -104,12 +118,19 @@ def cmd_sweep(args, cfg):
     for combo in itertools.product(*values):                 # every combination
         c = Config(**cfg.as_dict()).update([f"{n}={v}" for n, v in zip(names, combo)])
         r = dict(zip(names, combo))
-        for m, ctx in ctxs.items():
-            r[m] = mrr_at_k(rank(ctx, c)[1], truth, c.top_k)["mrr@25"]
-        r["blend"] = args.blend * r["library"] + (1 - args.blend) * r[other]
+        if bench:
+            ctx, answers = bench
+            res = benchmark_results(ctx, answers, c)
+            for k, g in res.groupby("novelty_class"):
+                r[f"class{k}"] = g["reciprocal_rank"].mean()
+            r["blend"] = res["reciprocal_rank"].mean()     # the benchmark's own class mix
+        else:
+            for m, ctx in ctxs.items():
+                r[m] = mrr_at_k(rank(ctx, c)[1], truth, c.top_k)["mrr@25"]
+            r["blend"] = args.blend * r["library"] + (1 - args.blend) * r[other]
         rows.append(r)
     tab = pd.DataFrame(rows).sort_values("blend", ascending=False)
-    print(f"blend = {args.blend:g} library + {1 - args.blend:g} {other}")
+    print(f"blend = {'benchmark ' + args.testset + ' MRR@25' if bench else f'{args.blend:g} library + {1 - args.blend:g} {other}'}")
     print(tab.head(args.show).to_string(index=False, float_format=lambda x: f"{x:.4f}"))
     stamp = time.strftime("%Y%m%d_%H%M%S")
     tab.to_csv(_runs_dir() / f"sweep_{stamp}.csv", index=False)
@@ -117,14 +138,55 @@ def cmd_sweep(args, cfg):
         f"{n}={tab.iloc[0][n]}" for n in names) + ")")
 
 
+def cmd_make_testset(args, cfg):
+    """Build testsets/<name>/ from known training compounds (see benchmark.py)."""
+    d, train, test = open_sources(args.data_dir)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    mix = [float(x) for x in args.mix.split(",")]
+    make_testset(train, test, cfg, args.name, n_mols=args.n_mols, mix=mix, external=ext,
+                 seed=args.seed, instrument=args.instrument or None)
+
+
+def cmd_evaluate(args, cfg):
+    """Score a saved test set; print per-class and per-slice MRR@25; save CSVs."""
+    d, train, _ = open_sources(args.data_dir)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    t0 = time.time()
+    ctx, truth, answers, meta = evaluate_context(train, cfg, args.testset, external=ext)
+    res = benchmark_results(ctx, answers, cfg)
+    rep = slice_report(res)
+    out = _runs_dir()
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    res.to_csv(out / f"eval_{args.testset}_{stamp}_results.csv", index=False)
+    rep.to_csv(out / f"eval_{args.testset}_{stamp}_slices.csv", index=False)
+    pd.set_option("display.width", 200)
+    print(f"[evaluate] {args.testset}: {meta['n_mols']} molecules, mix {meta['mix']}, "
+          f"seed {meta['seed']}")
+    print(rep.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+    overall = float(rep.iloc[0]["mrr@25"])
+    print(f"[evaluate] MRR@25 = {overall:.4f}  (est. Kaggle if the class mix is right)")
+    rec = {"version": VERSION, "testset": args.testset, "testset_meta": meta,
+           "config": cfg.as_dict(), "mrr@25": overall,
+           "by_class": {str(k): float(v) for k, v in
+                        res.groupby("novelty_class")["reciprocal_rank"].mean().items()},
+           "seconds": round(time.time() - t0)}
+    (out / f"eval_{args.testset}_{stamp}.json").write_text(json.dumps(rec, indent=2))
+    print(f"saved runs/eval_{args.testset}_{stamp}_results.csv, _slices.csv, .json")
+
+
 def cmd_predict(args, cfg):
     """Rank the test set and write submission.csv (format check only locally)."""
     d, train, test = open_sources(args.data_dir)
     test_df = test.read(test.columns)
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
-    sub, _ = predict(test_df, train, cfg, external=ext)
+    ctx = prepare(test_df, train, cfg, external=ext)
+    sub, _ = rank(ctx, cfg)
     out = Path(args.out)
     write_submission(sub, out)
+    # Top guesses per test molecule with scores (answers are hidden, so no "correct")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    predictions_table(ctx, cfg).to_csv(_runs_dir() / f"predictions_{stamp}.csv", index=False)
+    print(f"[predict] guesses per molecule -> runs/predictions_{stamp}.csv")
     probs = check_submission(out, test_df["molecule_id"].unique())
     print(f"wrote {out} ({len(sub)} rows)" + (" OK" if not probs else f" PROBLEMS: {probs}"))
 
@@ -168,6 +230,17 @@ def main(argv=None):
     sw.add_argument("--grid", action="append", default=[], metavar="NAME=v1,v2,...")
     sw.add_argument("--blend", type=float, default=0.25)
     sw.add_argument("--show", type=int, default=15)
+    sw.add_argument("--testset", default=None, help="sweep on a saved benchmark instead")
+
+    mt = sub.add_parser("make-testset")
+    mt.add_argument("--name", required=True)
+    mt.add_argument("--n-mols", type=int, default=400)
+    mt.add_argument("--mix", default="0.25,0.5,0.25", help="shares of classes 1,2,3")
+    mt.add_argument("--seed", type=int, default=42)
+    mt.add_argument("--instrument", default="timsTOF", help="preferred instrument ('' = none)")
+
+    ev = sub.add_parser("evaluate")
+    ev.add_argument("--testset", required=True)
 
     pr = sub.add_parser("predict")
     pr.add_argument("--out", default=str(ROOT / "submission.csv"))
@@ -179,7 +252,8 @@ def main(argv=None):
     cfg = Config().update(args.set)
     print(f"{PROJECT} V{VERSION}")
     commands = {"inspect": cmd_inspect, "validate": cmd_validate, "sweep": cmd_sweep,
-                "predict": cmd_predict, "check": cmd_check}
+                "predict": cmd_predict, "check": cmd_check,
+                "make-testset": cmd_make_testset, "evaluate": cmd_evaluate}
     return commands[args.cmd](args, cfg) or 0
 
 

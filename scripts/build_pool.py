@@ -8,6 +8,7 @@ versioned Kaggle dataset and attach it to the notebook.
 
 Each --input is tagged with a source (from the file name, or --source).
 Output columns: inchikey14, normalized_smiles, molecular_formula, mass, source
+(+ np_pathway when an input carries an NP Classifier pathway column)
 (source lists every input holding the structure, e.g. "coconut|pubchemlite").
 Per structure: largest fragment, neutralised, neutral formal charge,
 organic elements only, monoisotopic mass 100-1500 Da, deduplicated on InChIKey14.
@@ -24,6 +25,11 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 # Elements kept; structures with metals or other unusual atoms are dropped.
 ALLOWED = {"C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Si", "B", "Se"}
+# Natural-product pathway column (NP Classifier), carried into the pool as
+# `np_pathway` when an input has one (COCONUT does); used to tag benchmarks.
+PATHWAY_CANDIDATES = ["np_classifier_pathway", "np_pathway", "NPclassifier_pathway",
+                      "np_classifier_pathways"]
+
 # Column names tried, in order, when --smiles-col is not given.
 SMILES_CANDIDATES = ["canonical_smiles", "smiles", "SMILES", "Smiles", "isomeric_smiles",
                      "absolute_smiles", "CANONICAL_SMILES"]
@@ -85,17 +91,24 @@ def read_one(path, smiles_col, pool, a, tag):
     if col is None:
         sys.exit(f"{path}: no SMILES column found; columns are: {list(head.columns)} "
                  f"(use --smiles-col)")
-    print(f"reading {path} as '{tag}', SMILES column '{col}'")
+    pcol = next((c for c in PATHWAY_CANDIDATES if c in head.columns), None)
+    print(f"reading {path} as '{tag}', SMILES column '{col}'"
+          + (f", pathway column '{pcol}'" if pcol else ""))
     # Stream the CSV in chunks; each chunk is converted in parallel worker processes
     t0, n_in, rows = time.time(), 0, []
-    for chunk in pd.read_csv(path, usecols=[col], chunksize=a.chunk):
+    usecols = [col] + ([pcol] if pcol else [])
+    for chunk in pd.read_csv(path, usecols=usecols, chunksize=a.chunk):
         smi = chunk[col].tolist()
+        paths = chunk[pcol].tolist() if pcol else [None] * len(smi)
         n_in += len(smi)
-        rows.extend(r for r in pool.map(convert, smi, chunksize=500) if r)
+        for r, pw in zip(pool.map(convert, smi, chunksize=500), paths):
+            if r:
+                rows.append(r + (pw if isinstance(pw, str) else None,))
         print(f"  {n_in:,} read, {len(rows):,} kept ({time.time() - t0:.0f}s)")
         if a.limit and n_in >= a.limit:
             break
-    df = pd.DataFrame(rows, columns=["inchikey14", "normalized_smiles", "molecular_formula", "mass"])
+    df = pd.DataFrame(rows, columns=["inchikey14", "normalized_smiles", "molecular_formula", "mass",
+                                     "np_pathway"])
     # Stereoisomers share an InChIKey14 -> keep one row per 2D structure
     df = df.drop_duplicates("inchikey14").reset_index(drop=True)
     df["source"] = tag
@@ -126,8 +139,15 @@ def main(argv=None):
     # A structure found in several sources keeps the first source's row and
     # lists every source, e.g. "coconut|pubchemlite"
     src = df.groupby("inchikey14", sort=False)["source"].agg(lambda x: "|".join(sorted(set(x))))
+    # Pathway: first non-empty label among the sources holding the structure
+    pw = df.dropna(subset=["np_pathway"]).drop_duplicates("inchikey14").set_index("inchikey14")["np_pathway"]
     df = df.drop_duplicates("inchikey14").reset_index(drop=True)
     df["source"] = df["inchikey14"].map(src)
+    df["np_pathway"] = df["inchikey14"].map(pw)
+    if df["np_pathway"].isna().all():
+        df = df.drop(columns=["np_pathway"])
+    else:
+        print(f"  np_pathway labelled: {df['np_pathway'].notna().sum():,} structures")
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(out, index=False)

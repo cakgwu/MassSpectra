@@ -1,9 +1,12 @@
-"""Why did a validation molecule miss?
+"""Per-molecule tables: miss analysis, validation results and predictions.
 
-diagnose() returns one row per validation molecule: whether the true
-structure was among the candidates, its rank, and its feature values.
-summarize() turns that table into the short breakdown printed by `validate`
-(also saved as runs/diag_<mode>_<time>.csv).
+diagnose()          one row per validation molecule: was the true structure a
+                    candidate, its rank, its feature values (runs/diag_*.csv).
+summarize()         the short breakdown printed by `validate`.
+results_table()     validation: unknown spectrum, the model's guess, correct or
+                    not, and the true compound (runs/results_<mode>_*.csv).
+predictions_table() test set: unknown spectrum and the top guesses with their
+                    scores; correctness is unknown there (runs/predictions_*.csv).
 """
 
 import numpy as np
@@ -62,3 +65,62 @@ def summarize(d, k=25):
         f"  median candidates             : {int(d['n_candidates'].median())}",
     ]
     return "\n".join(lines)
+
+
+def _source(lib, pos):
+    """'training' (has spectra in train.parquet) or 'external' (pool only)."""
+    return "external" if lib.is_external[pos] else "training"
+
+
+def results_table(ctx, truth, cfg, mode=""):
+    """Validation results: one row per held-out molecule.
+
+    Columns: the unknown (spectra count, adducts, precursor, neutral mass, top
+    peaks), the model's top guess (SMILES, InChIKey14, score, source), whether
+    it is correct, the true structure's rank (0 = not in the top 25) and the
+    true compound (SMILES, InChIKey14).
+    """
+    lib = ctx["lib"]
+    truth_smiles = ctx.get("truth_smiles", {})
+    rows = []
+    for mol in ctx["order"]:
+        f = ctx["feats"][mol]
+        q = ctx.get("queries", {}).get(mol, {})
+        s = score(f, ctx, cfg)
+        order = np.argsort(-s, kind="stable")
+        true_key = truth.get(mol)
+        r = {"mode": mode, "molecule_id": mol, **q}
+        if len(order):
+            g = order[0]
+            r.update(guess_smiles=lib.smiles[f["idx"][g]], guess_ik14=lib.ik14[f["idx"][g]],
+                     guess_score=round(float(s[g]), 4), guess_source=_source(lib, f["idx"][g]))
+        else:
+            r.update(guess_smiles="", guess_ik14="", guess_score=np.nan, guess_source="")
+        keys = lib.ik14[f["idx"][order]]
+        hit = np.flatnonzero(keys == true_key)
+        rank = int(hit[0]) + 1 if len(hit) else 0
+        r.update(correct=bool(rank == 1),
+                 true_rank=rank if rank <= cfg.top_k else 0,
+                 true_in_candidates=bool(len(hit)),
+                 correct_smiles=truth_smiles.get(mol, ""), correct_ik14=true_key)
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def predictions_table(ctx, cfg, k=5):
+    """Test-set predictions: the unknown and its top-k guesses with scores."""
+    lib = ctx["lib"]
+    rows = []
+    for mol in ctx["order"]:
+        f = ctx["feats"][mol]
+        q = ctx.get("queries", {}).get(mol, {})
+        s = score(f, ctx, cfg)
+        order = np.argsort(-s, kind="stable")[:k]
+        r = {"molecule_id": mol, **q, "n_candidates": len(f["idx"])}
+        for i, g in enumerate(order, 1):
+            pos = f["idx"][g]
+            r[f"guess{i}_smiles"] = lib.smiles[pos]
+            r[f"guess{i}_score"] = round(float(s[g]), 4)
+            r[f"guess{i}_source"] = _source(lib, pos)
+        rows.append(r)
+    return pd.DataFrame(rows)

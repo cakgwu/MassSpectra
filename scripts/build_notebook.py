@@ -65,7 +65,8 @@ RUN_CELL = (
     "sys.path.insert(0, '/kaggle/working')\n"
     "from massspectra.config import Config\n"
     "from massspectra.data import load_external_pool, open_sources\n"
-    "from massspectra.pipeline import predict\n"
+    "from massspectra.pipeline import prepare, rank\n"
+    "from massspectra.diagnostics import predictions_table\n"
     "from massspectra.submission import write_submission, check_submission\n\n"
     "cfg = Config()          # defaults from local sweeps; override e.g. cfg.w_analog = 5\n"
     "data_dir, train, test = open_sources()\n"
@@ -73,8 +74,11 @@ RUN_CELL = (
     "test_df = test.read(test.columns)\n"
     "# attach a dataset with external_pool.parquet; cfg.external_sources = 'coconut' limits it\n"
     "external = load_external_pool(cfg.external_pool, sources=cfg.external_sources)\n"
-    "sub, _ = predict(test_df, train, cfg, external=external)\n"
+    "ctx = prepare(test_df, train, cfg, external=external)\n"
+    "sub, _ = rank(ctx, cfg)\n"
     "write_submission(sub, '/kaggle/working/submission.csv')\n"
+    "# extra output: top-5 guesses with scores per molecule (not scored by Kaggle)\n"
+    "predictions_table(ctx, cfg).to_csv('/kaggle/working/predictions_detail.csv', index=False)\n"
     "print(check_submission('/kaggle/working/submission.csv', test_df['molecule_id'].unique()) or 'submission OK')\n"
     "sub.head()\n")
 

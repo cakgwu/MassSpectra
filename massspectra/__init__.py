@@ -12,9 +12,10 @@ fingerprints Morgan / n-gram fingerprints and Tanimoto
 pipeline     prepare/rank/predict and validation modes
 metric       MRR@25 and the competition's InChIKey14 key
 submission   submission.csv writer and rule checker
-diagnostics  per-molecule miss analysis
+diagnostics  per-molecule miss analysis, results and predictions tables
+benchmark    fixed Kaggle-shaped test sets from known compounds (V1.4)
 """
 
-VERSION = "1.3.2"     # also used for the README title and release zip name
+VERSION = "1.4"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"

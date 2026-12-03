@@ -1,4 +1,4 @@
-# MassSpectra V1.3.2
+# MassSpectra V1.4
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -19,6 +19,8 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.3.1 | Full code comments; defaults `w_ent=1`, `w_nospec=0.1`; `--sample-from external` | — |
 | V1.3.1 | `validate --sample-from external` (299 natural products held out) | 0.841 (local, library) / 0.387 (local, novel) |
 | V1.3.2 | Multi-source external pool (COCONUT + PubChemLite), `external_sources` filter, validation sampling fix | pending |
+| V1.3.3 | Per-molecule results tables: validation (guess, correct?, true compound) and predictions (top-5 guesses) | — |
+| V1.4 | Fixed local benchmarks: `make-testset`, `evaluate` (per class and per slice), `sweep --testset`; NP Classifier pathway carried into the pool | pending |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -31,6 +33,19 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
 6. **Ranking.** Direct + `w_analog` · analog + small bonuses for low ppm error and many library spectra + `w_nospec` for candidates with no library spectra.
 7. **Submit.** The top 25 unique InChIKey14s are written as their SMILES, joined by `;`. `scripts/build_notebook.py` embeds the package in `kaggle/massspectra.ipynb`. Kaggle reruns it with internet off on the hidden test set (≈400 molecules, ≈1,500 Bruker timsTOF spectra).
+
+**Fixed benchmarks (V1.4)**
+
+`make-testset` carves a Kaggle-shaped test set out of the training data and saves it under `testsets/<name>/`: `test.parquet` (Kaggle's columns, answers removed), `answers.csv` (true structure, novelty class, slice tags), `hidden.json` (what to hide from the library) and `meta.json`.
+
+- Molecules come from training structures that are also in the external pool, so they are natural-product-like, as Enveda's test set is.
+- Spectra per molecule follow the real test file's distribution, and spectra are drawn so the adduct mix matches it. timsTOF spectra are preferred.
+- Each molecule gets a novelty class (default mix 25 / 50 / 25):
+  - **1:** only its test spectra are hidden;
+  - **2:** all its spectra hidden, and it is findable only through the external pool;
+  - **3:** all its spectra hidden and the structure removed from every pool.
+
+`evaluate` scores the set exactly as the Kaggle notebook scores the hidden one. It reports MRR@25 overall (an estimate of the Kaggle score once the class mix is calibrated) and per slice: novelty class, NP pathway, isomer count, polarity, mass, spectra per molecule and truth source. The same molecules are used every run, so versions compare directly.
 
 **Validation modes**
 
@@ -53,6 +68,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - COCONUT adds 440,380 structures not in training. None of the 300 default (timsTOF) validation structures are in COCONUT: the timsTOF training spectra are mostly non-natural-product compounds, unlike the hidden test set. `--sample-from external` fixes the validation sample.
 - `w_nospec=0.1` costs 0.001 on library mode and adds 0.05 on unseen mode once spectrum-less COCONUT decoys compete with the truth.
 - With natural-product hold-outs (`--sample-from external`), a structure with **no** spectra but in COCONUT is ranked top-25 in 82 % and first in 22 % of cases (novel MRR@25 0.387). The truth is retrieved but outranked by same-mass isomers, so ranking is now the limit there, not coverage.
+- Combined pool: 840,294 structures (COCONUT 466,123 + PubChemLite 446,244; 72,073 shared).
 - Each external source adds coverage and also dilutes: more same-mass decoys per molecule. Local `novel` mode measures the dilution; only Kaggle measures the coverage gain.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 
@@ -63,15 +79,19 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `inspect` | Schema, row counts, test adducts, spectra per molecule |
 | `validate` | Local MRR@25 on held-out training structures (`--mode library`, `unseen`, `novel`, `both`, `all`; `--n-mols`); miss diagnostics in `runs/diag_*.csv`; blend score (`--blend`) |
 | `--sample-from external` | `validate` / `sweep` option: hold out only training structures that are also in the external pool |
+| `runs/results_<mode>_<time>.csv` | Written by `validate`, one row per held-out molecule: the unknown (spectra count, adducts, precursor m/z, neutral mass, top 8 peaks), the model's top guess (SMILES, InChIKey14, score, training/external), `correct` (rank 1), `true_rank` (0 = outside the top 25), `true_in_candidates`, and the correct compound (SMILES, InChIKey14) |
+| `make-testset --name N` | Build `testsets/N/` (`--n-mols 400`, `--mix 0.25,0.5,0.25`, `--seed 42`, `--instrument timsTOF`). `testsets/` is git-ignored: it holds competition-derived data |
+| `evaluate --testset N` | Score a saved benchmark; prints per-class and per-slice MRR@25; writes `runs/eval_N_<time>_results.csv`, `_slices.csv` and `.json` |
+| `sweep --testset N` | Weight sweep on a saved benchmark: columns per novelty class, plus the benchmark MRR@25 as `blend` |
 | `sweep` | Prepare validation once, then re-rank over weight grids (`--grid w_ent=0,0.5,1`); results in `runs/sweep_*.csv` |
-| `predict` | Ranked SMILES for test.parquet → `submission.csv` |
+| `predict` | Ranked SMILES for test.parquet → `submission.csv`, plus `runs/predictions_<time>.csv`: each test molecule with its top-5 guesses, scores and source (training / external). The Kaggle notebook writes the same table as `predictions_detail.csv`. |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
 | `--set name=value` | Override any `Config` field (tolerances, bins, weights, `external_pool`) |
-| `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure) |
+| `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure; `np_pathway` kept when an input has an NP Classifier pathway column, as COCONUT does) |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
-| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode |
+| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring |
 
 ## Environment
 
@@ -88,7 +108,7 @@ Every external dataset used, with version, license and citation. Entries are add
 |---|---|---|---|---|
 | Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
 | COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Versioned dataset holding `external_pool.parquet` |
-| PubChemLite for Exposomics | Monthly CSV from Zenodo, `PubChemLite_exposomics_<date>.csv` | External candidate pool (V1.3.2, when built with `--input`) | CC BY 4.0 | Same `external_pool.parquet` dataset |
+| PubChemLite for Exposomics | `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Same `external_pool.parquet` dataset |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**

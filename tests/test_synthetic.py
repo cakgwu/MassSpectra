@@ -169,9 +169,41 @@ def test_external_and_novel():
     return res
 
 
+
+
+def test_benchmark(tmpdir=None):
+    """make_testset -> evaluate: class mix honoured, class 3 never found, slices reported."""
+    import tempfile
+    import massspectra.benchmark as B
+    df = synth().drop(columns=["spectrum_id"])
+    src = FrameSource(df)
+    ext = synth_external(df)
+    ext["np_pathway"] = np.where(ext.index % 2 == 0, "Flavonoids", "Terpenoids")
+    test = df.iloc[:200].copy()
+    test["molecule_id"] = "t" + (test.index // 3).astype(str)
+    tsrc = FrameSource(test)
+    B._write_table = lambda d, p: d.to_pickle(p)          # no pyarrow needed in tests
+    B._read_table = pd.read_pickle
+    root = tmpdir or tempfile.mkdtemp()
+    B.make_testset(src, tsrc, Config(), "t", n_mols=40, mix=(0.25, 0.5, 0.25), external=ext,
+                   out_root=root, log=lambda *a: None)
+    ctx, truth, answers, meta = B.evaluate_context(src, Config(), "t", external=ext, root=root,
+                                                   log=lambda *a: None)
+    assert answers["novelty_class"].value_counts().to_dict() == {2: 20, 1: 10, 3: 10}
+    res = B.benchmark_results(ctx, answers, Config())
+    by = res.groupby("novelty_class")["reciprocal_rank"].mean()
+    assert by[3] == 0.0                                   # class 3 is unreachable by design
+    assert by[1] > by[2] > 0                              # spectra help; pool makes class 2 findable
+    rep = B.slice_report(res)
+    assert {"novelty_class", "np_pathway", "isomer_bin", "polarity"} <= set(rep["slice"])
+    print(rep.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+    return root
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
     print("adduct math + entropy OK")
     print(test_end_to_end())
     test_external_and_novel()
+    test_benchmark()

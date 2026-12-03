@@ -186,7 +186,36 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
             f["neighbours"] = (n_idx, n_score)
     log(f"[predict] features done in {time.time() - t0:.0f}s")
     max_n = max(1, int(lib.n_spectra.max()) if len(lib.n_spectra) else 1)
-    return {"lib": lib, "feats": feats, "order": list(groups), "max_n": max_n}
+    return {"lib": lib, "feats": feats, "order": list(groups), "max_n": max_n,
+            "queries": query_summary(test_df, groups, masses)}
+
+
+def query_summary(test_df, groups, masses, n_peaks=8):
+    """Readable description of each query molecule for the results tables.
+
+    n_spectra, adducts, median precursor m/z, neutral mass, and the n_peaks
+    most intense peaks of its richest spectrum as "m/z:intensity; ...".
+    """
+    out = {}
+    for mol, qi in groups.items():
+        rows = test_df.iloc[qi]
+        sizes = [len(x) if x is not None else 0 for x in rows["ms2_mzs"]]
+        best = rows.iloc[int(np.argmax(sizes))] if len(rows) else None
+        peaks = ""
+        if best is not None and sizes and max(sizes):
+            mz = np.asarray(best["ms2_mzs"], float)
+            it = np.asarray(best["ms2_normalized_intensities"], float)
+            n = min(len(mz), len(it))
+            top = np.argsort(-it[:n])[:n_peaks]
+            peaks = "; ".join(f"{mz[j]:.3f}:{100 * it[j] / max(it[:n].max(), 1e-12):.0f}" for j in top)
+        out[mol] = {
+            "n_spectra": len(rows),
+            "adducts": "|".join(sorted(set(map(str, rows["adduct"])))),
+            "precursor_mz": float(np.median(rows["precursor_mz"].astype(float))),
+            "neutral_mass": float(masses.get(mol, np.nan)),
+            "top_peaks": peaks,
+        }
+    return out
 
 
 def direct_score(f, cfg):
@@ -239,7 +268,8 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
     structures (e.g. those also in the external pool); if the instrument
     filter then leaves fewer than n_mols, it is dropped.
 
-    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_chosen, chosen_ik14).
+    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_chosen, chosen_ik14,
+    truth_smiles).
     """
     cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ingest_lib"]
     meta = train_source.read(cols)
@@ -270,12 +300,15 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
     q = q[q["_r"].to_numpy() < cap]
     qids = set(q["spectrum_id"])
     all_ids = set(meta.loc[meta["inchikey14"].isin(set(chosen)), "spectrum_id"])
-    query = train_source.read_filtered(TEST_COLUMNS + ["inchikey14"], "spectrum_id", qids)
+    query = train_source.read_filtered(TEST_COLUMNS + ["inchikey14", "normalized_smiles"],
+                                       "spectrum_id", qids)
     query["molecule_id"] = "v_" + query["inchikey14"].astype(str)   # one molecule per structure
     truth = dict(zip(query["molecule_id"], query["inchikey14"]))
+    truth_smiles = dict(zip(query["molecule_id"], query["normalized_smiles"]))
     log(f"[validate] {len(truth)} molecules, {len(query)} spectra "
         f"(pool: {len(keys):,} structures after filters)")
-    return query.drop(columns=["inchikey14"]), truth, qids, all_ids, set(chosen)
+    return (query.drop(columns=["inchikey14", "normalized_smiles"]), truth, qids, all_ids,
+            set(chosen), truth_smiles)
 
 
 # Shorthand mode groups for --mode.
@@ -304,7 +337,7 @@ def validation_contexts(train_source, cfg, n_mols=300, mode="both", instrument="
         if external is None:
             raise ValueError("--sample-from external needs an external pool")
         restrict = set(external["inchikey14"])
-    query, truth, qids, all_ids, chosen = make_validation(
+    query, truth, qids, all_ids, chosen, truth_smiles = make_validation(
         train_source, n_mols, cfg.seed, instrument, ingest_lib, restrict_ik14=restrict, log=log)
     if external is not None:
         cov = len(set(chosen) & set(external["inchikey14"]))
@@ -320,6 +353,8 @@ def validation_contexts(train_source, cfg, n_mols=300, mode="both", instrument="
                           library=lib0 if m == "library" else None,
                           index=index, external=external,
                           drop_ik14=chosen if m == "novel" else None, log=log)
+    for ctx in ctxs.values():
+        ctx["truth_smiles"] = truth_smiles          # for the results table
     return ctxs, truth
 
 
