@@ -200,6 +200,32 @@ def test_benchmark(tmpdir=None):
     return root
 
 
+
+
+def test_split_pools():
+    """Per-source pool files load, merge and filter like one combined file."""
+    import tempfile
+    from pathlib import Path
+    import massspectra.data as D
+    d = Path(tempfile.mkdtemp())
+    a = pd.DataFrame({"inchikey14": ["AAA", "BBB", "CCC"], "normalized_smiles": ["C", "CC", "CCC"],
+                      "molecular_formula": ["CH4", "C2H6", "C3H8"], "mass": [16.0, 30.0, 44.0],
+                      "source": "coconut", "np_pathway": ["Terpenoids", None, "Alkaloids"]})
+    b = pd.DataFrame({"inchikey14": ["BBB", "DDD"], "normalized_smiles": ["CC", "CCCC"],
+                      "molecular_formula": ["C2H6", "C4H10"], "mass": [30.0, 58.0],
+                      "source": "pubchemlite"})
+    a.to_pickle(d / "pool_coconut.parquet")
+    b.to_pickle(d / "pool_pubchemlite.parquet")
+    D._read_pool = pd.read_pickle
+    log = lambda *x: None
+    m = D.load_external_pool(str(d), log=log)
+    assert len(m) == 4 and m.set_index("inchikey14")["source"]["BBB"] == "coconut|pubchemlite"
+    assert m.set_index("inchikey14")["np_pathway"]["AAA"] == "Terpenoids"
+    assert len(D.load_external_pool(str(d), log=log, sources="pubchemlite")) == 2
+    assert len(D.load_external_pool(str(d / "pool_coconut.parquet"), log=log)) == 3
+    assert D.load_external_pool("", log=log) is None
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -207,3 +233,5 @@ if __name__ == "__main__":
     print(test_end_to_end())
     test_external_and_novel()
     test_benchmark()
+    test_split_pools()
+    print('split pools OK')

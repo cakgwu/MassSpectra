@@ -1,4 +1,4 @@
-# MassSpectra V1.4.1
+# MassSpectra V1.4.3
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -20,15 +20,19 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.3.1 | `validate --sample-from external` (299 natural products held out) | 0.841 (local, library) / 0.387 (local, novel) |
 | V1.3.2 | Multi-source external pool (COCONUT + PubChemLite), `external_sources` filter, validation sampling fix | pending |
 | V1.3.3 | Per-molecule results tables: validation (guess, correct?, true compound) and predictions (top-5 guesses) | — |
-| V1.4 | Fixed local benchmarks: `make-testset`, `evaluate` (per class and per slice), `sweep --testset`; NP Classifier pathway carried into the pool | pending |
-| V1.4.1 | `scripts/extract_surechembl.py`: natural-product slice of SureChEMBL (patents by CPC code, mentions in claims, abstract or title) as an optional third pool source | pending |
+| V1.4 | Fixed local benchmarks: `make-testset`, `evaluate` (per class and per slice), `sweep --testset`; NP Classifier pathway carried into the pool | — |
+| V1.4 | `bench400` (400 molecules, classes 25/50/25, seed 42; COCONUT + PubChemLite pool) | 0.366 (local benchmark): class 1 0.870, class 2 0.298, class 3 0 |
+| V1.4.1 | `scripts/extract_surechembl.py`: natural-product slice of SureChEMBL (patents by CPC code, mentions in claims, abstract or title) as an optional third pool source | — |
+| V1.4.1 | Kaggle submission A: COCONUT + PubChemLite pool, `w_analog=4`, `w_nospec=0.2`, `w_ent=1` (bench400 0.380) | **0.223 Kaggle** |
+| V1.4.2 | SureChEMBL extractor fitted to the 2026-11-03 files: `fields.field_name`, list-typed `cpc` matched inside Arrow | — |
+| V1.4.3 | One pool file per source (`build_pool.py --split` → `pool_<source>.parquet`), merged at load; each Kaggle dataset keeps its own license | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
 ## Approach
 
 1. **Neutral mass.** Each spectrum's neutral mass M comes from `precursor_mz` and the adduct, using exact monoisotopic masses and no RDKit. Each molecule takes the median over its spectra.
-2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. An optional **external pool** (`external_pool.parquet`, built from COCONUT 2.0 by `scripts/build_pool.py`) adds structures with no spectra. The pool keeps structures within 30 ppm, at most 500, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
+2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. An optional **external pool** (one file per source, `pool_<source>.parquet`, built by `scripts/build_pool.py --split` and merged at load time) adds structures with no spectra. The pool keeps structures within 30 ppm, at most 500, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
 3. **Library.** Only the candidates' spectra are read from `train.parquet`, in batches, with at most 64 per structure.
 4. **Direct similarity.** (a) Cosine: binned (0.01 Da), sqrt-weighted, L2-normalised; fragment plus neutral-loss (precursor − fragment); the query side also fills the neighbouring bin. (b) Weighted spectral entropy similarity (0.02 Da bins, L1-normalised). Both compare within the same polarity only. Direct = (1 − `w_ent`) · cosine + `w_ent` · entropy (default `w_ent=1`: entropy only), each aggregated as 0.6 · max + 0.4 · mean of the best match per query spectrum.
 5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
@@ -70,8 +74,10 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - `w_nospec=0.1` costs 0.001 on library mode and adds 0.05 on unseen mode once spectrum-less COCONUT decoys compete with the truth.
 - With natural-product hold-outs (`--sample-from external`), a structure with **no** spectra but in COCONUT is ranked top-25 in 82 % and first in 22 % of cases (novel MRR@25 0.387). The truth is retrieved but outranked by same-mass isomers, so ranking is now the limit there, not coverage.
 - Combined pool: 840,294 structures (COCONUT 466,123 + PubChemLite 446,244; 72,073 shared).
+- `bench400` (V1.4): MRR@25 0.366. Class 1 0.870, class 2 0.298, class 3 0 by design. Weakest slices: 50+ same-formula isomers (0.297) and molecules below 200 Da (0.302). Negative mode scores higher than positive (0.465 vs 0.339). The 0.366 is above every Kaggle score so far (0.154), so the class mix or the class-1 difficulty is optimistic until calibrated against Kaggle. Submission A (bench400 0.380) scored 0.223 on Kaggle: +45 % over V1.1.
 - Each external source adds coverage and also dilutes: more same-mass decoys per molecule. Local `novel` mode measures the dilution; only Kaggle measures the coverage gain.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
+- Pool sources carry different licenses (CC0, CC BY, CC BY-SA). One combined file would have to carry the strictest terms, so V1.4.3 keeps one file, and one Kaggle dataset, per source.
 
 ## Tooling
 
@@ -88,8 +94,9 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `predict` | Ranked SMILES for test.parquet → `submission.csv`, plus `runs/predictions_<time>.csv`: each test molecule with its top-5 guesses, scores and source (training / external). The Kaggle notebook writes the same table as `predictions_detail.csv`. |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
 | `--set name=value` | Override any `Config` field (tolerances, bins, weights, `external_pool`) |
-| `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure; `np_pathway` kept when an input has an NP Classifier pathway column, as COCONUT does) |
+| `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/pool_<source>.parquet` with `--split` (recommended), else one combined `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure; `np_pathway` kept when an input has an NP Classifier pathway column, as COCONUT does) |
 | `scripts/extract_surechembl.py` | SureChEMBL bulk Parquet → `data/surechembl_np.csv`: patents whose CPC codes start with `--cpc` (default A61K36), compounds they mention in `--fields` (default Claims, Abstract, Title), seen in at least `--min-patents`; optional RDKit NP-likeness filter `--np-score-min`. Streams the tables in batches |
+| `--set external_pool=PATH` | Pool files to use: `auto` (default: `pool_*.parquet` and/or `external_pool.parquet` in `data/`, or every one under `/kaggle/input`), `''` for none, or a file, folder or comma list |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
@@ -99,7 +106,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 
 - Python 3.10+ (`.venv`), PyCharm 2025.2.6.2, Windows 11
 - numpy, pandas, pyarrow, scipy; RDKit (Morgan fingerprints, `build_pool.py`, `smiles_to_ik14`)
-- Kaggle: Python 3.13, no RDKit in the image. The notebook installs the wheel from the versioned dataset `christianakenyeres/rdkit-2026-9-3-wheel`. The external pool (`external_pool.parquet`) is attached as a second versioned dataset.
+- Kaggle: Python 3.13, no RDKit in the image. The notebook installs the wheel from the versioned dataset `christianakenyeres/rdkit-2026-9-3-wheel`. Each pool source is its own versioned dataset (`pool_<source>.parquet`), attached as needed; the notebook finds and merges them.
 - CPU only for now. Kaggle notebook: internet off, GPU T4 accelerator to meet the code requirements.
 
 ## Datasets
@@ -109,9 +116,9 @@ Every external dataset used, with version, license and citation. Entries are add
 | Dataset | Version / file | Used for | License | Kaggle input |
 |---|---|---|---|---|
 | Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
-| COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Versioned dataset holding `external_pool.parquet` |
-| PubChemLite for Exposomics | `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Same `external_pool.parquet` dataset |
-| SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | CC BY-SA 3.0 as for ChEMBL data: verify against the FTP release's licence file. Share-alike applies to a published pool containing it | Same `external_pool.parquet` dataset, when included |
+| COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Own versioned dataset holding `pool_coconut.parquet` (CC0) |
+| PubChemLite for Exposomics | `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
+| SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | CC BY-SA 3.0 as for ChEMBL data: verify against the FTP release's licence file. Share-alike applies to a published pool containing it | Own versioned dataset holding `pool_surechembl.parquet` (CC BY-SA), only if used |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**

@@ -56,6 +56,19 @@ def find_table(bulk_dir, name):
     return hits
 
 
+def table_columns(files):
+    """Column names of a table (from its first file's schema)."""
+    import pyarrow.parquet as pq
+    return list(pq.ParquetFile(files[0]).schema_arrow.names)
+
+
+def iter_arrow(files, columns, batch_size=2_000_000):
+    """Yield Arrow record batches of `columns` (no pandas conversion)."""
+    import pyarrow.parquet as pq
+    for f in files:
+        yield from pq.ParquetFile(f).iter_batches(batch_size=batch_size, columns=columns)
+
+
 def iter_batches(files, columns, batch_size=2_000_000):
     """Yield pandas DataFrames of `columns` from parquet files, batch by batch."""
     import pyarrow.parquet as pq
@@ -97,10 +110,33 @@ def select_patents(df, pattern):
     return set(df.loc[text.str.contains(pattern), "id"])
 
 
+def select_patents_arrow(batch, prefixes):
+    """Fast path when `cpc` is an Arrow list of codes (SureChEMBL 2026 layout).
+
+    Flattens every patent's codes into one array, matches the prefixes on all
+    codes at once inside Arrow, then maps matching codes back to patent ids.
+    Returns None if `cpc` is not a list column (use select_patents then).
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    ids = batch.column(batch.schema.get_field_index("id"))
+    cpc = batch.column(batch.schema.get_field_index("cpc"))
+    if not (pa.types.is_list(cpc.type) or pa.types.is_large_list(cpc.type)):
+        return None
+    flat = pc.list_flatten(cpc)                        # all codes of all patents
+    parents = pc.list_parent_indices(cpc)              # row of each code
+    norm = pc.utf8_upper(pc.replace_substring(flat, " ", ""))
+    pat = "^(?:" + "|".join(re.escape(x.replace(" ", "").upper()) for x in prefixes) + ")"
+    hit = pc.match_substring_regex(norm, pattern=pat)  # code starts with a prefix
+    rows = pc.unique(pc.filter(parents, hit))          # nulls are dropped
+    return set(pc.take(ids, rows).to_pylist())
+
+
 def select_field_ids(fields_df, names):
     """Field ids whose name contains any of `names` (case-insensitive)."""
     want = [n.lower() for n in names]
-    hit = fields_df["fieldname"].astype(str).str.lower().map(lambda s: any(w in s for w in want))
+    col = "field_name" if "field_name" in fields_df else "fieldname"   # 2026 files: field_name
+    hit = fields_df[col].astype(str).str.lower().map(lambda s: any(w in s for w in want))
     return set(fields_df.loc[hit, "id"])
 
 
@@ -150,10 +186,17 @@ def main(argv=None):
     t0 = time.time()
 
     # 1) patents with natural-product CPC codes
-    pattern = cpc_pattern(a.cpc or DEFAULT_CPC)
+    prefixes = a.cpc or DEFAULT_CPC
+    pattern = cpc_pattern(prefixes)
     patent_ids = set()
-    for df in iter_batches(find_table(a.bulk_dir, "patents"), ["id", "cpc"]):
-        patent_ids |= select_patents(df, pattern)
+    n_pat = 0
+    for batch in iter_arrow(find_table(a.bulk_dir, "patents"), ["id", "cpc"]):
+        n_pat += batch.num_rows
+        got = select_patents_arrow(batch, prefixes)
+        if got is None:                                 # cpc stored as text: pandas path
+            got = select_patents(batch.to_pandas(), pattern)
+        patent_ids |= got
+        print(f"  {n_pat:,} patents read, {len(patent_ids):,} match ({time.time() - t0:.0f}s)")
     print(f"[surechembl] {len(patent_ids):,} patents match CPC {a.cpc or DEFAULT_CPC} "
           f"({time.time() - t0:.0f}s)")
 
@@ -161,7 +204,10 @@ def main(argv=None):
     field_ids = set()
     names = [x.strip() for x in a.fields.split(",") if x.strip()]
     if names:
-        fields = pd.concat(iter_batches(find_table(a.bulk_dir, "fields"), ["id", "fieldname"]))
+        ffiles = find_table(a.bulk_dir, "fields")
+        fcol = "field_name" if "field_name" in table_columns(ffiles) else "fieldname"
+        fields = pd.concat(iter_batches(ffiles, ["id", fcol]))
+        print(f"[surechembl] field names: {sorted(fields[fcol].astype(str))}")
         field_ids = select_field_ids(fields, names)
         print(f"[surechembl] fields {names} -> ids {sorted(field_ids)}")
 

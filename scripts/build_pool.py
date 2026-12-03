@@ -5,6 +5,11 @@ versioned Kaggle dataset and attach it to the notebook.
 
   python scripts/build_pool.py --input coconut_csv_lite.csv
   python scripts/build_pool.py --input coconut_csv_lite.csv --input PubChemLite_exposomics.csv --workers 8
+  python scripts/build_pool.py --split --input coconut_csv_lite.csv          # -> data/pool_coconut.parquet
+  python scripts/build_pool.py --split --input PubChemLite_exposomics.csv    # -> data/pool_pubchemlite.parquet
+
+--split writes one file per source (recommended: rebuild sources independently,
+and publish each as its own Kaggle dataset under its own license).
 
 Each --input is tagged with a source (from the file name, or --source).
 Output columns: inchikey14, normalized_smiles, molecular_formula, mass, source
@@ -123,7 +128,12 @@ def main(argv=None):
     p.add_argument("--source", action="append", default=None,
                    help="source tag per --input (default: from the file name)")
     p.add_argument("--smiles-col", default=None, help="SMILES column name (default: auto)")
-    p.add_argument("--out", default=str(ROOT / "data" / "external_pool.parquet"))
+    p.add_argument("--out", default=str(ROOT / "data" / "external_pool.parquet"),
+                   help="combined output file (without --split)")
+    p.add_argument("--split", action="store_true",
+                   help="write one file per source, data/pool_<source>.parquet (recommended: "
+                        "each Kaggle dataset then keeps its own license)")
+    p.add_argument("--out-dir", default=str(ROOT / "data"), help="folder for --split files")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--chunk", type=int, default=50_000)
     p.add_argument("--limit", type=int, default=0, help="stop after N rows per input (testing)")
@@ -135,6 +145,19 @@ def main(argv=None):
     t0 = time.time()
     with Pool(a.workers, initializer=_init) as pool:
         frames = [read_one(path, a.smiles_col, pool, a, tag) for path, tag in zip(a.input, tags)]
+    if a.split:
+        # One file per source; MassSpectra merges them when it loads the pool
+        out_dir = Path(a.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for tag, f in zip(tags, frames):
+            if "np_pathway" in f and f["np_pathway"].isna().all():
+                f = f.drop(columns=["np_pathway"])
+            path = out_dir / f"pool_{tag}.parquet"
+            f.to_parquet(path, index=False)
+            print(f"wrote {path} ({len(f):,} structures)")
+        print(f"done in {time.time() - t0:.0f}s. Remove any old combined external_pool.parquet "
+              f"in {out_dir} if it should no longer be used.")
+        return
     df = pd.concat(frames, ignore_index=True)
     # A structure found in several sources keeps the first source's row and
     # lists every source, e.g. "coconut|pubchemlite"

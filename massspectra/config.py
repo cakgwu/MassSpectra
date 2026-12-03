@@ -66,7 +66,8 @@ class Config:
     # ------------------------------------------------------------------
     # External candidate pool (V1.3)
     # ------------------------------------------------------------------
-    external_pool: str = "auto"      # auto (search) | '' (off) | path to external_pool.parquet
+    external_pool: str = "auto"      # auto (finds pool_*.parquet / external_pool.parquet) | '' (off)
+                                     # | file, folder or comma list of them
     external_sources: str = ""       # '' = all sources; else comma list, e.g. "coconut"
 
     # ------------------------------------------------------------------

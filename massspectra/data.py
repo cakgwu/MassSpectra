@@ -174,47 +174,105 @@ class FrameSource:
             yield self.df.iloc[s:s + batch_size][cols].reset_index(drop=True)
 
 
-def find_external_pool(setting="auto", data_dir=None):
-    """Return the path of external_pool.parquet, or None.
+# File names recognised as external pools: one file per source (V1.4.3,
+# e.g. pool_coconut.parquet) and/or the older single combined file.
+POOL_PATTERNS = ["pool_*.parquet", "external_pool.parquet"]
 
-    setting: 'auto' searches <data_dir>, <project>/data, <project> and
-    /kaggle/input; '' disables the pool; anything else is an explicit path.
+
+def _pool_files_in(folder):
+    """Pool files directly inside one folder, sorted for a stable merge order."""
+    hits = []
+    for pat in POOL_PATTERNS:
+        hits.extend(sorted(Path(folder).glob(pat)))
+    return hits
+
+
+def find_external_pools(setting="auto", data_dir=None):
+    """Return the list of pool files to load (empty list = no pool).
+
+    setting: 'auto' uses the first of <data_dir>, <project>/data, <project>
+    that holds pool files, else every pool file under /kaggle/input (one
+    attached dataset per source); '' disables the pool; otherwise a file,
+    a folder, or a comma list of files and folders.
     """
     if not setting:
-        return None
+        return []
     if setting != "auto":
-        p = Path(setting)
-        if not p.exists():
-            raise FileNotFoundError(f"external pool not found: {p}")
-        return p
-    tries = [Path(data_dir) / "external_pool.parquet" if data_dir else None,
-             PROJECT_ROOT / "data" / "external_pool.parquet",
-             PROJECT_ROOT / "external_pool.parquet"]
-    for t in tries:
-        if t and t.exists():
-            return t
-    hits = sorted(glob.glob("/kaggle/input/**/external_pool.parquet", recursive=True))
-    return Path(hits[0]) if hits else None
+        files = []
+        for part in [x.strip() for x in setting.split(",") if x.strip()]:
+            p = Path(part)
+            if not p.exists():
+                raise FileNotFoundError(f"external pool not found: {p}")
+            files.extend(_pool_files_in(p) if p.is_dir() else [p])
+        return files
+    for folder in [data_dir, PROJECT_ROOT / "data", PROJECT_ROOT]:
+        if folder and Path(folder).is_dir():
+            files = _pool_files_in(folder)
+            if files:
+                return files
+    hits = []
+    for pat in POOL_PATTERNS:
+        hits.extend(sorted(glob.glob(f"/kaggle/input/**/{pat}", recursive=True)))
+    return [Path(h) for h in hits]
+
+
+def _read_pool(path):
+    """Read one pool file (swapped for pickle in the tests)."""
+    return pd.read_parquet(path)
+
+
+def merge_pools(frames):
+    """Union of pool tables, one row per InChIKey14.
+
+    The first file's row wins for SMILES, formula and mass; `source` lists
+    every source holding the structure (e.g. "coconut|pubchemlite"); the
+    first non-empty `np_pathway` is kept.
+    """
+    df = pd.concat(frames, ignore_index=True)
+    dup = df["inchikey14"].duplicated(keep=False)
+    if not dup.any():
+        return df.reset_index(drop=True)
+    # Only structures present in several files need their sources merged
+    d = df.loc[dup]
+    src = d.groupby("inchikey14", sort=False)["source"].agg(
+        lambda x: "|".join(sorted({t for v in x for t in str(v).split("|")})))
+    out = df.drop_duplicates("inchikey14").reset_index(drop=True)
+    m = out["inchikey14"].isin(src.index)
+    out.loc[m, "source"] = out.loc[m, "inchikey14"].map(src)
+    if "np_pathway" in df:
+        pw = df.dropna(subset=["np_pathway"]).drop_duplicates("inchikey14") \
+               .set_index("inchikey14")["np_pathway"]
+        out["np_pathway"] = out["inchikey14"].map(pw)
+    return out
 
 
 def load_external_pool(setting="auto", data_dir=None, log=print, sources=""):
-    """Load the external pool as a DataFrame, or return None if there is none.
+    """Load and merge every external pool file; None if there are none.
 
     sources: '' keeps every row; a comma list (e.g. "coconut") keeps rows whose
     `source` field names at least one listed source.
     """
-    p = find_external_pool(setting, data_dir)
-    if p is None:
-        log("[external] no external_pool.parquet found - training structures only")
+    files = find_external_pools(setting, data_dir)
+    if not files:
+        log("[external] no pool files (pool_*.parquet / external_pool.parquet) - "
+            "training structures only")
         return None
-    df = pd.read_parquet(p)
-    missing = [c for c in EXTERNAL_COLUMNS if c not in df.columns]
-    if missing:
-        raise ValueError(f"{p} lacks columns {missing}")
-    if "source" not in df.columns:
-        df["source"] = "external"
+    frames = []
+    for p in files:
+        df = _read_pool(p)
+        missing = [c for c in EXTERNAL_COLUMNS if c not in df.columns]
+        if missing:
+            raise ValueError(f"{p} lacks columns {missing}")
+        if "source" not in df.columns:
+            df["source"] = Path(p).stem.replace("pool_", "") or "external"
+        log(f"[external] {len(df):,} structures from {p}")
+        frames.append(df)
+    if len(files) > 1 and any(Path(f).name == "external_pool.parquet" for f in files):
+        log("[external] note: both a combined external_pool.parquet and per-source "
+            "files were found; they are merged (duplicates removed)")
+    df = merge_pools(frames)
     per = df["source"].str.split("|").explode().value_counts()
-    log(f"[external] {len(df):,} structures from {p} ("
+    log(f"[external] merged: {len(df):,} unique structures ("
         + ", ".join(f"{k}: {v:,}" for k, v in per.items()) + ")")
     if sources:
         want = {x.strip() for x in sources.split(",") if x.strip()}
