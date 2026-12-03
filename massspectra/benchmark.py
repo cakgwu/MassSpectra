@@ -304,3 +304,19 @@ def estimate_kaggle(res, mix):
     w = [float(x) for x in str(mix).split(",")]
     by = res.groupby("novelty_class")["reciprocal_rank"].mean()
     return float(sum(wk * by.get(k, 0.0) for k, wk in zip((1, 2, 3), w)))
+
+
+def blind_sources(res, external):
+    """Pool sources that supply no answer in this test set.
+
+    A test set draws its class-2 answers from the pool sources present when it
+    was made (see `truth_source`). A source added later can only add decoys
+    here, never a correct answer, so the benchmark measures its cost but not
+    its gain. Returns the sorted list of such sources (empty if none).
+    """
+    if external is None or "source" not in external:
+        return []
+    pool = {t for s in external["source"].dropna().astype(str) for t in s.split("|")}
+    truth = {t for s in res.get("truth_source", pd.Series(dtype=str)).dropna().astype(str)
+             for t in s.split("|")}
+    return sorted(pool - truth)

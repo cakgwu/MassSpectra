@@ -24,7 +24,7 @@ from pathlib import Path
 import pandas as pd
 
 from massspectra import VERSION, PROJECT
-from massspectra.benchmark import (benchmark_results, estimate_kaggle, evaluate_context,
+from massspectra.benchmark import (blind_sources, benchmark_results, estimate_kaggle, evaluate_context,
                                    make_testset, slice_report)
 from massspectra.config import Config
 from massspectra.data import load_external_pool, open_sources
@@ -168,6 +168,11 @@ def cmd_evaluate(args, cfg):
     est = estimate_kaggle(res, cfg.kaggle_mix)
     print(f"[evaluate] benchmark MRR@25 = {overall:.4f}")
     print(f"[evaluate] est. Kaggle MRR@25 = {est:.4f}  (kaggle_mix {cfg.kaggle_mix})")
+    # Sources added after the test set was made can only add decoys here
+    blind = blind_sources(res, ext)
+    if blind:
+        print(f"[evaluate] note: no answer in {args.testset} comes from {', '.join(blind)}; "
+              f"the benchmark shows their decoy cost, not their coverage gain (Kaggle only)")
     rec = {"version": VERSION, "testset": args.testset, "testset_meta": meta,
            "config": cfg.as_dict(), "mrr@25": overall, "est_kaggle": est,
            "by_class": {str(k): float(v) for k, v in

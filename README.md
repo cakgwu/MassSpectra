@@ -1,4 +1,4 @@
-# MassSpectra V1.4.5
+# MassSpectra V1.4.6
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -29,6 +29,9 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.4.1 | Kaggle submission B: `w_analog=2`, `w_nospec=0.6` (bench400 0.419) | **0.242 Kaggle** |
 | V1.4.4 | Defaults = B; Kaggle calibration `kaggle_mix` 0.163 / 0.249 / 0 → `evaluate` and `sweep` print est. Kaggle MRR@25 | — |
 | V1.4.5 | SureChEMBL field filter fixed: 2026 files store field codes (`clms`, `abst`, `ttl`); an empty match now stops the run instead of keeping all fields | — |
+| V1.4.5 | Filtered SureChEMBL slice (claims, abstract, title) → 26,846 structures (93,361 with all fields) | — |
+| V1.4.6 | Mcule Natural Products tested as a fourth pool source (`mcule` tag); `evaluate` notes pool sources that supply no benchmark answer | — |
+| V1.4.6 | bench400 with COCONUT + PubChemLite + Mcule (not submitted) | 0.4191 (local): class 1 0.870, class 2 0.4032, est. Kaggle 0.2422 (baseline 0.4034 / 0.2418) |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -83,6 +86,9 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - Calibration from two submissions (A 0.223, B 0.242): Kaggle ≈ 0.163 × class-1 MRR + 0.249 × class-2 MRR on bench400. The rest (~59 %) behaves like class 3: unreachable from the current pools. B's stronger spectrum-less bonus wins on Kaggle because class 2 carries more weight than class 1 there.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 - Pool sources carry different licenses (CC0, CC BY, CC BY-SA). One combined file would have to carry the strictest terms, so V1.4.3 keeps one file, and one Kaggle dataset, per source.
+- Mcule Natural Products (release 260925): 22,628 structures, of which 3,032 (13 %) are not in COCONUT or PubChemLite. bench400 is flat (class 2 0.4032 vs 0.4034; est. Kaggle 0.2422 vs 0.2418). Natural-product, semi-synthetic derivative and natural-like libraries were offered; only the first was used, since the other two would only add decoys.
+- Benchmark blind spot: bench400 drew its class-2 answers from COCONUT and PubChemLite (`truth_source`). A source added later can add decoys but never a correct answer there, so local evaluation measures its cost only. Its gain shows only on Kaggle. `evaluate` now prints a note when this applies.
+- Three extra structure sources (SureChEMBL, Mcule, PubChemLite over COCONUT) show diminishing new coverage: the open natural-product space seems largely covered. Remaining gains: missing spectral libraries (class 2 → 1) and ranking within class 2.
 
 ## Tooling
 
@@ -124,6 +130,7 @@ Every external dataset used, with version, license and citation. Entries are add
 | COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Own versioned dataset holding `pool_coconut.parquet` (CC0) |
 | PubChemLite for Exposomics | v3.3.0, `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
 | SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | No explicit data licence published for SureChEMBL (checked 2026-12-03): EMBL-EBI Terms of Use apply. Sister resource ChEMBL is CC BY-SA 3.0. Treat as CC BY-SA 3.0 if redistributed; keep the Kaggle dataset private until confirmed | Own versioned dataset holding `pool_surechembl.parquet` (private until the licence is confirmed), only if used |
+| Mcule Natural Products Library | Release 260925, `mcule_natural_products_library_260925.csv` (→ 22,628 structures; 3,032 not in COCONUT or PubChemLite). Derivative and natural-like libraries **not** used | Tested as an optional external-pool source (V1.4.6), tagged `mcule`; **not used** in submissions | Mcule Terms of Service (free download; no open data licence stated). Check redistribution terms before publishing | Own versioned dataset holding `pool_mcule.parquet` (private until terms are checked), only if used |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**
@@ -132,6 +139,7 @@ Every external dataset used, with version, license and citation. Entries are add
 - Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). COCONUT 2.0: a comprehensive overhaul and curation of the collection of open natural products database. *Nucleic Acids Research, 53*(D1), D634–D643. https://doi.org/10.1093/nar/gkae1063. Data: https://coconut.naturalproducts.net/download
 - Schymanski, E. L., Kondić, T., Neumann, S., Thiessen, P. A., Zhang, J., & Bolton, E. E. (2021). Empowering large chemical knowledge bases for exposomics: PubChemLite meets MetFrag. *Journal of Cheminformatics, 13*, 19. https://doi.org/10.1186/s13321-021-00489-0. Data: Schymanski, E., Elapavalore, A., Kondic, T., Thiessen, P., Zhang, J., & Bolton, E. (2026). *PubChemLite for Exposomics* (Version 3.3.0) [dataset]. Zenodo. https://doi.org/10.5281/zenodo.22953038
 - Papadatos, G., Davies, M., Dedman, N., Chambers, J., Gaulton, A., Siddle, J., Koks, R., Irvine, S. A., Pettersson, J., Goncharoff, N., Hersey, A., & Overington, J. P. (2016). SureChEMBL: a large-scale, chemically annotated patent document database. *Nucleic Acids Research, 44*(D1), D1220–D1228. https://doi.org/10.1093/nar/gkv1253. Data: https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/
+- Kiss, R., Sándor, M., & Szalai, F. A. (2012). http://Mcule.com: a public web service for drug discovery. *Journal of Cheminformatics, 4*(Suppl 1), P17. https://doi.org/10.1186/1758-2946-4-S1-P17. Data: https://mcule.com/database/
 - Ertl, P., Roggo, S., & Schuffenhauer, A. (2008). Natural product-likeness score and its application for prioritization of compound libraries. *Journal of Chemical Information and Modeling, 48*(1), 68–74. https://doi.org/10.1021/ci700286x (optional `--np-score-min` filter)
 - Landrum, G., et al. *RDKit: Open-source cheminformatics*. https://www.rdkit.org (BSD 3-Clause; wheel redistributed unmodified from PyPI).
 

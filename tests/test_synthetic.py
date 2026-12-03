@@ -229,6 +229,17 @@ def test_split_pools():
     assert D.load_external_pool("", log=log) is None
 
 
+def test_blind_sources():
+    """Sources that supply no test-set answer are reported (V1.4.6)."""
+    import pandas as pd
+    from massspectra.benchmark import blind_sources
+    res = pd.DataFrame({"truth_source": ["coconut", "coconut|pubchemlite", "training only"]})
+    ext = pd.DataFrame({"source": ["coconut", "pubchemlite|mcule", "surechembl"]})
+    assert blind_sources(res, ext) == ["mcule", "surechembl"]
+    assert blind_sources(res, None) == []
+    print("blind sources ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -238,3 +249,4 @@ if __name__ == "__main__":
     test_benchmark()
     test_split_pools()
     print('split pools OK')
+    test_blind_sources()
