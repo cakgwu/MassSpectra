@@ -1,8 +1,15 @@
-"""Predict (test -> ranked SMILES) and local validation (held-out training structures).
+"""Prediction (test spectra -> ranked SMILES) and local validation.
 
-prepare() does the expensive work once: candidates, direct spectral
-similarity, analog neighbours and fingerprints. rank() turns those features
-into a ranked list with the scoring weights, so weight sweeps are cheap.
+Work is split in two so weight sweeps are cheap:
+
+* prepare() - the expensive part, done once: candidates per molecule,
+  direct spectral similarity (cosine and entropy), analog neighbours and
+  fingerprint similarity. Returns a "context" of per-molecule features.
+* rank()    - combines those features with the scoring weights and writes
+  the top-25 list. Changing any w_* weight only needs rank() again.
+
+Validation holds out training structures and scores them in three modes
+(see validation_contexts) to approximate the competition's novelty classes.
 """
 
 import time
@@ -20,6 +27,11 @@ from .spectra import entropy_similarity, entropy_vectors, vectorize
 
 
 def molecule_masses(test_df):
+    """Neutral monoisotopic mass per molecule: median over its spectra.
+
+    Each spectrum gives M from its precursor m/z and adduct; the median is
+    robust to a mislabelled adduct on one spectrum.
+    """
     nm = np.array([
         neutral_mass(p, a, m) for p, a, m in zip(
             test_df["precursor_mz"], test_df["adduct"], test_df["ionization_mode"])
@@ -27,10 +39,13 @@ def molecule_masses(test_df):
     return pd.Series(nm, index=test_df.index).groupby(test_df["molecule_id"]).median()
 
 
-_FP_CACHE = {}   # InChIKey14 -> fingerprint row, shared across prepare() calls
+# Fingerprints are deterministic per structure, so cache them across prepare()
+# calls (validation runs prepare() once per mode on largely the same candidates).
+_FP_CACHE = {}   # (InChIKey14, method, bits) -> fingerprint row (bool array)
 
 
 def _fingerprints_for(lib, positions, cfg):
+    """Fingerprint matrix for Library positions, computing only uncached ones."""
     keys = lib.ik14[positions]
     todo = [i for i, k in enumerate(keys) if (k, cfg.fp_method, cfg.fp_bits) not in _FP_CACHE]
     if todo:
@@ -43,34 +58,44 @@ def _fingerprints_for(lib, positions, cfg):
 
 def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=None,
             library=None, index=None, external=None, drop_ik14=None, log=print):
-    """Return a context dict with per-molecule feature arrays."""
+    """Compute all per-molecule features. Returns a context dict for rank().
+
+    test_df: query spectra (test.parquet rows, or validation queries).
+    exclude_spectrum_ids: library spectra that must not be used (hold-outs).
+    exclude_ik14: structures the analog channel may not use as neighbours.
+    library / index: pre-built Library / AnalogIndex to reuse (else built here).
+    external: external candidate pool DataFrame (or None).
+    drop_ik14: training structures removed from the pool ('novel' mode).
+    """
     t0 = time.time()
     lib = library or Library.build(train_source, exclude_spectrum_ids, external, drop_ik14, log=log)
     test_df = test_df.reset_index(drop=True)
     masses = molecule_masses(test_df)
 
-    # 1) candidate structures per molecule
+    # --- 1) candidate structures per molecule (mass window) ---
     cands = {mol: lib.candidates(m, cfg) for mol, m in masses.items()}
-    need = set()
+    need = set()                       # structures whose library spectra must be loaded
     for idx, _ in cands.values():
         need.update(lib.ik14[idx[lib.n_spectra[idx] > 0]])
     n_c = np.array([len(v[0]) for v in cands.values()])
     log(f"[predict] {len(masses)} molecules, candidates/molecule median {np.median(n_c):.0f}, "
         f"{len(need):,} structures need spectra")
 
-    # 2) library spectra for those candidates only
+    # --- 2) library spectra of those candidates only (streamed, filtered read) ---
     spec = train_source.read_filtered(SPECTRUM_COLUMNS, "inchikey14", need, cfg.batch_size)
     if exclude_spectrum_ids is not None and len(exclude_spectrum_ids):
         spec = spec[~spec["spectrum_id"].isin(set(exclude_spectrum_ids))]
+    # Group rows by structure (contiguous) and cap spectra per structure
     spec = (spec.sort_values("inchikey14", kind="mergesort")
                 .groupby("inchikey14", sort=False).head(cfg.max_lib_spectra)
                 .reset_index(drop=True))
     log(f"[predict] {len(spec):,} library spectra loaded ({time.time() - t0:.0f}s)")
-    Lf, Ln = vectorize(spec["ms2_mzs"], spec["ms2_normalized_intensities"],
-                       spec["precursor_mz"].to_numpy(float), cfg, spread=False)
-    Le = entropy_vectors(spec["ms2_mzs"], spec["ms2_normalized_intensities"],
-                         spec["precursor_mz"].to_numpy(float), cfg)
+    prec = spec["precursor_mz"].to_numpy(float)
+    Lf, Ln = vectorize(spec["ms2_mzs"], spec["ms2_normalized_intensities"], prec, cfg,
+                       spread=False)                                  # cosine vectors
+    Le = entropy_vectors(spec["ms2_mzs"], spec["ms2_normalized_intensities"], prec, cfg)
     lib_pos = is_positive(spec["ionization_mode"])
+    # bounds[ik14] = (first_row, end_row) of that structure's library spectra
     keys = spec["inchikey14"].to_numpy()
     bounds = {}
     if len(keys):
@@ -79,22 +104,23 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
         ends = np.r_[change, len(keys)]
         bounds = {keys[s]: (s, e) for s, e in zip(starts, ends)}
 
-    # 3) query spectra
-    Qf, Qn = vectorize(test_df["ms2_mzs"], test_df["ms2_normalized_intensities"],
-                       test_df["precursor_mz"].to_numpy(float), cfg, spread=cfg.query_spread)
-    Qe = entropy_vectors(test_df["ms2_mzs"], test_df["ms2_normalized_intensities"],
-                         test_df["precursor_mz"].to_numpy(float), cfg)
+    # --- 3) query spectra vectors ---
+    qprec = test_df["precursor_mz"].to_numpy(float)
+    Qf, Qn = vectorize(test_df["ms2_mzs"], test_df["ms2_normalized_intensities"], qprec, cfg,
+                       spread=cfg.query_spread)
+    Qe = entropy_vectors(test_df["ms2_mzs"], test_df["ms2_normalized_intensities"], qprec, cfg)
     q_pos = is_positive(test_df["ionization_mode"])
-    groups = test_df.groupby("molecule_id", sort=False).indices
+    groups = test_df.groupby("molecule_id", sort=False).indices   # molecule -> query rows
 
-    # 4) direct channel: query vs each candidate's own library spectra
+    # --- 4) direct channel: each molecule's spectra vs each candidate's spectra ---
     wsum = cfg.w_frag + cfg.w_nl
     feats = {}
     for mol, qi in groups.items():
         idx, ppm = cands.get(mol, (np.zeros(0, int), np.zeros(0)))
-        direct = np.zeros(len(idx))
-        direct_ent = np.zeros(len(idx))
-        has = np.zeros(len(idx), dtype=bool)
+        direct = np.zeros(len(idx))          # cosine-based score per candidate
+        direct_ent = np.zeros(len(idx))      # entropy-based score per candidate
+        has = np.zeros(len(idx), dtype=bool) # candidate has usable library spectra
+        # Concatenate all candidates' library rows; `starts` marks each candidate's block
         cols, rows, starts = [], [], []
         for j, k in enumerate(lib.ik14[idx]):
             b = bounds.get(k)
@@ -104,15 +130,19 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
                 rows.extend(range(b[0], b[1]))
         if cols:
             rows = np.asarray(rows)
+            # (query spectra x library rows) similarity matrices
             S = (cfg.w_frag * (Qf[qi] @ Lf[rows].T).toarray()
                  + cfg.w_nl * (Qn[qi] @ Ln[rows].T).toarray()) / wsum
             E = entropy_similarity(Qe[qi], Le[rows])
+            # Spectra of opposite polarity are not comparable
             pol = q_pos[qi][:, None] != lib_pos[rows][None, :]
             S[pol] = 0.0
             E[pol] = 0.0
+            # Best library spectrum per candidate, for every query spectrum
             st = np.asarray(starts)
             best = np.maximum.reduceat(S, st, axis=1)
             best_e = np.maximum.reduceat(E, st, axis=1)
+            # Combine over the molecule's spectra: weighted max + mean
             direct[cols] = cfg.w_max * best.max(0) + (1 - cfg.w_max) * best.mean(0)
             direct_ent[cols] = cfg.w_max * best_e.max(0) + (1 - cfg.w_max) * best_e.mean(0)
             has[cols] = True
@@ -120,10 +150,11 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
                       "has_spec": has, "analog": np.zeros(len(idx))}
     log(f"[predict] direct channel done ({time.time() - t0:.0f}s)")
 
-    # 5) analog channel: neighbours from the global index, fingerprint Tanimoto
+    # --- 5) analog channel: global neighbours, then fingerprint Tanimoto ---
     if cfg.use_analog:
         if index is None:
             index = AnalogIndex.build(train_source, lib, cfg, exclude_spectrum_ids, log=log)
+        # Held-out structures must not serve as their own neighbours
         excl = None
         if exclude_ik14 is not None and len(exclude_ik14):
             e = index.key_index.get_indexer(list(exclude_ik14))
@@ -131,8 +162,9 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
         neigh = {}
         for mol, qi in groups.items():
             keys_n, sc = index.neighbours(Qf[qi], Qn[qi], q_pos[qi], cfg, excl)
-            pos_n = lib.key_index.get_indexer(keys_n)
+            pos_n = lib.key_index.get_indexer(keys_n)          # map keys to this Library
             neigh[mol] = (pos_n[pos_n >= 0].astype(np.int64), sc[pos_n >= 0])
+        # Fingerprints for every candidate and neighbour (computed once each)
         needed = np.unique(np.concatenate(
             [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
             + [np.zeros(0, dtype=np.int64)]).astype(np.int64))
@@ -145,10 +177,11 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
             n_idx, n_score = neigh.get(mol, (np.zeros(0, int), np.zeros(0)))
             if len(n_idx) == 0 or len(f["idx"]) == 0:
                 continue
-            A = fps[[row_of[int(i)] for i in f["idx"]]]
-            B = fps[[row_of[int(i)] for i in n_idx]]
-            w = np.maximum(n_score, 0) ** cfg.analog_power
+            A = fps[[row_of[int(i)] for i in f["idx"]]]        # candidates
+            B = fps[[row_of[int(i)] for i in n_idx]]           # neighbours
+            w = np.maximum(n_score, 0) ** cfg.analog_power     # sharpen: strong matches dominate
             if w.sum() > 0:
+                # Analog score = match-weighted mean Tanimoto to the neighbours
                 f["analog"] = (tanimoto(A, B) @ w) / w.sum()
             f["neighbours"] = (n_idx, n_score)
     log(f"[predict] features done in {time.time() - t0:.0f}s")
@@ -157,20 +190,25 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
 
 
 def direct_score(f, cfg):
+    """Blend of the cosine and entropy direct scores (w_ent = entropy share)."""
     return (1 - cfg.w_ent) * f["direct_cos"] + cfg.w_ent * f["direct_ent"]
 
 
 def score(f, ctx, cfg):
+    """Final score per candidate of one molecule (higher = better)."""
     lib = ctx["lib"]
     return (direct_score(f, cfg)
-            + cfg.w_analog * f["analog"]
-            + cfg.w_ppm * np.exp(-(f["ppm"] / cfg.ppm_tol) ** 2)
-            + cfg.w_prior * np.log1p(lib.n_spectra[f["idx"]]) / np.log1p(ctx["max_n"])
-            + cfg.w_nospec * (~f["has_spec"]))
+            + cfg.w_analog * f["analog"]                                     # analog evidence
+            + cfg.w_ppm * np.exp(-(f["ppm"] / cfg.ppm_tol) ** 2)             # mass accuracy
+            + cfg.w_prior * np.log1p(lib.n_spectra[f["idx"]]) / np.log1p(ctx["max_n"])  # popularity
+            + cfg.w_nospec * (~f["has_spec"]))                               # spectrum-less bonus
 
 
 def rank(ctx, cfg):
-    """Return (submission_df, {molecule_id: [ik14, ...]})."""
+    """Rank candidates with the current weights.
+
+    Returns (submission DataFrame [molecule_id, smiles], {molecule_id: [ik14, ...]}).
+    """
     lib = ctx["lib"]
     rows_out, ranked = [], {}
     for mol in ctx["order"]:
@@ -179,36 +217,51 @@ def rank(ctx, cfg):
         sel = f["idx"][order]
         ranked[mol] = list(lib.ik14[sel])
         smi = [s for s in lib.smiles[sel] if isinstance(s, str) and s]
+        # A row must never be empty (submission rule); "C" is a harmless placeholder
         rows_out.append((mol, ";".join(smi) if smi else "C"))
     return pd.DataFrame(rows_out, columns=["molecule_id", "smiles"]), ranked
 
 
 def predict(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=None,
             library=None, index=None, external=None, log=print):
+    """prepare() + rank() in one call."""
     ctx = prepare(test_df, train_source, cfg, exclude_spectrum_ids, exclude_ik14,
                   library, index, external, log=log)
     return rank(ctx, cfg)
 
 
 def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
-                    ingest_lib=None, max_spectra=16, log=print):
-    """Sample held-out structures that look like the test set.
+                    ingest_lib=None, max_spectra=16, restrict_ik14=None, log=print):
+    """Sample held-out training structures that resemble the test set.
 
-    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_structures, chosen_ik14).
+    Filters: test-set adducts, the given instrument (timsTOF by default) and,
+    optionally, one source library. restrict_ik14 limits sampling to a set of
+    structures (e.g. those also in the external pool); if the instrument
+    filter then leaves fewer than n_mols, it is dropped.
+
+    Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_chosen, chosen_ik14).
     """
     cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ingest_lib"]
     meta = train_source.read(cols)
     ok = meta["adduct"].isin(TEST_ADDUCTS)
-    if instrument and "instrument_type" in meta and (meta["instrument_type"] == instrument).any():
-        ok &= meta["instrument_type"] == instrument
     if ingest_lib and "ingest_lib" in meta:
         ok &= meta["ingest_lib"] == ingest_lib
+    if restrict_ik14 is not None:
+        ok &= meta["inchikey14"].isin(restrict_ik14)
+    if instrument and "instrument_type" in meta and (meta["instrument_type"] == instrument).any():
+        with_inst = ok & (meta["instrument_type"] == instrument)
+        if restrict_ik14 is not None and meta.loc[with_inst, "inchikey14"].nunique() < n_mols:
+            log(f"[validate] fewer than {n_mols} restricted structures on {instrument}; "
+                f"using all instruments")
+        else:
+            ok = with_inst
     # Structures need >= 2 spectra so 'library' mode can leave one behind.
     total = meta.groupby("inchikey14").size()
     pool = meta.loc[ok & meta["inchikey14"].map(total).ge(2).to_numpy()]
     keys = pool["inchikey14"].unique()
     rng = np.random.default_rng(seed)
     chosen = rng.choice(keys, size=min(n_mols, len(keys)), replace=False)
+    # Query spectra: up to max_spectra per structure, always leaving >= 1 behind
     q = pool[pool["inchikey14"].isin(set(chosen))].sample(frac=1.0, random_state=seed)
     q["_r"] = q.groupby("inchikey14").cumcount()
     cap = np.minimum(max_spectra, q["inchikey14"].map(total).to_numpy() - 1)
@@ -216,39 +269,50 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
     qids = set(q["spectrum_id"])
     all_ids = set(meta.loc[meta["inchikey14"].isin(set(chosen)), "spectrum_id"])
     query = train_source.read_filtered(TEST_COLUMNS + ["inchikey14"], "spectrum_id", qids)
-    query["molecule_id"] = "v_" + query["inchikey14"].astype(str)
+    query["molecule_id"] = "v_" + query["inchikey14"].astype(str)   # one molecule per structure
     truth = dict(zip(query["molecule_id"], query["inchikey14"]))
     log(f"[validate] {len(truth)} molecules, {len(query)} spectra "
         f"(pool: {len(keys):,} structures after filters)")
     return query.drop(columns=["inchikey14"]), truth, qids, all_ids, set(chosen)
 
 
+# Shorthand mode groups for --mode.
 MODES = {"both": ("library", "unseen"), "all": ("library", "unseen", "novel")}
 
 
 def validation_contexts(train_source, cfg, n_mols=300, mode="both", instrument="timsTOF",
-                        ingest_lib=None, external=None, log=print):
-    """Prepared contexts per validation mode.
+                        ingest_lib=None, external=None, sample_from="train", log=print):
+    """Prepared contexts per validation mode (reused by validate and sweep).
 
-    library: held-out spectra only; the structure keeps other spectra       ~ class 1
-    unseen : all its spectra removed, structure kept in the pool (no spectra).
-             Without an external pool it is nearly the only spectrum-less
-             candidate, so w_nospec leaks the answer there.
+    library: held-out spectra only; the structure keeps other spectra     ~ class 1
+    unseen : all its spectra removed; the structure stays in the pool with no
+             spectra. Without an external pool it is nearly the only
+             spectrum-less candidate, so w_nospec leaks the answer.
     novel  : all its spectra removed AND the structure dropped from the
              training-derived pool; it is a candidate only if the external
-             pool holds it                                                  ~ class 2
+             pool holds it                                                ~ class 2
+
+    sample_from: 'train' samples any matching training structure;
+                 'external' samples only structures also in the external pool,
+                 so 'novel' has natural products to find.
     """
     modes = MODES.get(mode, (mode,))
+    restrict = None
+    if sample_from == "external":
+        if external is None:
+            raise ValueError("--sample-from external needs an external pool")
+        restrict = set(external["inchikey14"])
     query, truth, qids, all_ids, chosen = make_validation(
-        train_source, n_mols, cfg.seed, instrument, ingest_lib, log=log)
+        train_source, n_mols, cfg.seed, instrument, ingest_lib, restrict_ik14=restrict, log=log)
     if external is not None:
         cov = len(set(chosen) & set(external["inchikey14"]))
         log(f"[validate] {cov}/{len(chosen)} held-out structures are in the external pool")
+    # One Library + one analog index (both exclude only the query spectra) shared by modes
     lib0 = Library.build(train_source, qids, external, log=log)
     index = AnalogIndex.build(train_source, lib0, cfg, qids, log=log) if cfg.use_analog else None
     ctxs = {}
     for m in modes:
-        excl = qids if m == "library" else all_ids
+        excl = qids if m == "library" else all_ids     # unseen/novel: hide all its spectra
         ctxs[m] = prepare(query, train_source, cfg, exclude_spectrum_ids=excl,
                           exclude_ik14=None if m == "library" else chosen,
                           library=lib0 if m == "library" else None,
@@ -258,9 +322,10 @@ def validation_contexts(train_source, cfg, n_mols=300, mode="both", instrument="
 
 
 def validate(train_source, cfg, n_mols=300, mode="both", instrument="timsTOF",
-             ingest_lib=None, external=None, log=print):
+             ingest_lib=None, external=None, sample_from="train", log=print):
+    """Score each validation mode. Returns (results, contexts, truth)."""
     ctxs, truth = validation_contexts(train_source, cfg, n_mols, mode, instrument,
-                                      ingest_lib, external, log)
+                                      ingest_lib, external, sample_from, log)
     results = {}
     for m, ctx in ctxs.items():
         _, ranked = rank(ctx, cfg)

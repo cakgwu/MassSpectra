@@ -1,59 +1,85 @@
-"""Run configuration. Override any field from the CLI with --set name=value."""
+"""Run configuration for MassSpectra.
+
+Every tunable number lives in the `Config` dataclass. Any field can be
+overridden from the command line with ``--set name=value`` (repeatable),
+e.g. ``python main.py --set w_analog=5 --set w_ent=0.5 validate``.
+
+Fields are grouped by pipeline stage. Defaults marked "(sweep ...)" were
+chosen from local `sweep` runs on 300 held-out training structures.
+"""
 
 from dataclasses import dataclass, fields, asdict
 
 
 @dataclass
 class Config:
-    # --- candidate retrieval (mass match against training structures) ---
-    ppm_tol: float = 10.0            # primary precursor tolerance
-    ppm_max: float = 30.0            # widest window searched
-    max_candidates: int = 500        # per molecule, nearest in mass first
-    top_k: int = 25                  # guesses written per molecule (max 25)
-    max_lib_spectra: int = 64        # library spectra kept per candidate structure
+    # ------------------------------------------------------------------
+    # Candidate retrieval: precursor-mass match against the structure pool
+    # ------------------------------------------------------------------
+    ppm_tol: float = 10.0            # ppm scale of the mass-error bonus (exp(-(ppm/ppm_tol)^2))
+    ppm_max: float = 30.0            # widest search window around the neutral mass (ppm)
+    max_candidates: int = 500        # candidates kept per molecule, nearest in mass first
+    top_k: int = 25                  # guesses written per molecule (competition maximum is 25)
+    max_lib_spectra: int = 64        # library spectra used per candidate structure
 
-    # --- spectrum vectorisation ---
-    bin_width: float = 0.01          # Da
-    max_mz: float = 2000.0
-    min_rel_intensity: float = 0.005 # drop peaks below 0.5 % of base peak
-    max_peaks: int = 150             # keep the N most intense peaks
-    intensity_power: float = 0.5     # sqrt weighting
-    precursor_window: float = 1.5    # drop peaks within this of precursor (Da)
-    query_spread: bool = True        # also fill neighbour bin on the query side
+    # ------------------------------------------------------------------
+    # Spectrum vectorisation for cosine similarity
+    # ------------------------------------------------------------------
+    bin_width: float = 0.01          # m/z bin width (Da)
+    max_mz: float = 2000.0           # peaks above this m/z are ignored
+    min_rel_intensity: float = 0.005 # drop peaks below 0.5 % of the base peak
+    max_peaks: int = 150             # keep only the N most intense peaks per spectrum
+    intensity_power: float = 0.5     # intensity ** power before normalising (0.5 = sqrt)
+    precursor_window: float = 1.5    # drop peaks within this distance below the precursor (Da)
+    query_spread: bool = True        # query side also fills the nearer neighbour bin
 
-    # --- scoring weights ---
-    w_frag: float = 1.0              # fragment cosine
-    w_nl: float = 0.35               # neutral-loss cosine
-    w_max: float = 0.6               # max-over-spectra vs mean-over-spectra blend
-    w_ppm: float = 0.08              # bonus for small precursor error
+    # ------------------------------------------------------------------
+    # Direct-match scoring
+    # ------------------------------------------------------------------
+    w_frag: float = 1.0              # weight of fragment-peak cosine
+    w_nl: float = 0.35               # weight of neutral-loss cosine (precursor - fragment)
+    w_max: float = 0.6               # per candidate: w_max*max + (1-w_max)*mean over query spectra
+    w_ppm: float = 0.08              # bonus for a small precursor mass error
     w_prior: float = 0.04            # bonus for structures with many library spectra
 
-    # --- analog channel (V1.2) ---
-    use_analog: bool = True          # build the global index and score analogs
-    index_per_structure: int = 2     # spectra kept per (structure, polarity)
-    index_max_peaks: int = 30        # peaks per indexed spectrum
-    index_top_rows: int = 300        # best index rows kept per query spectrum
-    analog_neighbors: int = 10       # neighbour structures per molecule
-    analog_power: float = 3.0        # neighbour weight = score ** power
-    fp_method: str = "auto"          # auto | rdkit | ngram
-    fp_bits: int = 2048
+    # ------------------------------------------------------------------
+    # Analog channel (V1.2): global index + fingerprint similarity
+    # ------------------------------------------------------------------
+    use_analog: bool = True          # build the global spectral index and score analogs
+    index_per_structure: int = 2     # indexed spectra per (structure, polarity)
+    index_max_peaks: int = 30        # peaks kept per indexed spectrum (keeps the index small)
+    index_top_rows: int = 300        # best-matching index rows kept per query spectrum
+    analog_neighbors: int = 10       # neighbour structures used per molecule
+    analog_power: float = 3.0        # neighbour weight = match score ** power
+    fp_method: str = "auto"          # auto | rdkit (Morgan r=2) | ngram (SMILES n-grams)
+    fp_bits: int = 2048              # fingerprint length
     w_analog: float = 8.0            # weight of neighbour-weighted Tanimoto (sweep V1.2.1)
-    w_nospec: float = 0.0            # bonus for candidates with no library spectra
-                                     # (tune only with an external pool + 'novel' mode)
+    w_nospec: float = 0.1            # bonus for candidates with no library spectra (sweep V1.3;
+                                     # only meaningful with an external pool)
 
-    # --- spectral entropy (V1.3) ---
-    w_ent: float = 0.5               # direct = (1-w_ent)*cosine + w_ent*entropy
-    ent_bin_width: float = 0.02      # Da
+    # ------------------------------------------------------------------
+    # Spectral entropy similarity (V1.3)
+    # ------------------------------------------------------------------
+    w_ent: float = 1.0               # direct = (1-w_ent)*cosine + w_ent*entropy (sweep V1.3)
+    ent_bin_width: float = 0.02      # m/z bin width for entropy vectors (Da)
 
-    # --- external candidate pool (V1.3) ---
-    external_pool: str = "auto"      # auto | '' (off) | path to external_pool.parquet
+    # ------------------------------------------------------------------
+    # External candidate pool (V1.3)
+    # ------------------------------------------------------------------
+    external_pool: str = "auto"      # auto (search) | '' (off) | path to external_pool.parquet
 
-    # --- I/O ---
-    batch_size: int = 250_000        # parquet batch rows for filtered reads
-    seed: int = 42
+    # ------------------------------------------------------------------
+    # I/O and reproducibility
+    # ------------------------------------------------------------------
+    batch_size: int = 250_000        # parquet rows per batch for streamed reads
+    seed: int = 42                   # validation sampling seed
 
     def update(self, overrides):
-        """Apply ['name=value', ...] overrides with type coercion."""
+        """Apply ``['name=value', ...]`` overrides in place and return self.
+
+        Values are converted to the type of the field's current value, so
+        ``'w_ent=0.5'`` becomes a float and ``'use_analog=false'`` a bool.
+        """
         types = {f.name: f.type for f in fields(self)}
         for item in overrides or []:
             key, _, raw = item.partition("=")
@@ -62,6 +88,7 @@ class Config:
                 raise KeyError(f"unknown config field: {key}")
             cur = getattr(self, key)
             if isinstance(cur, bool):
+                # bool("false") would be True, so parse common spellings explicitly
                 val = raw.strip().lower() in ("1", "true", "yes", "y")
             else:
                 val = type(cur)(raw)
@@ -69,4 +96,5 @@ class Config:
         return self
 
     def as_dict(self):
+        """Plain dict of all fields (saved with every validation run)."""
         return asdict(self)

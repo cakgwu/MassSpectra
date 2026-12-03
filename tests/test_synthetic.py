@@ -1,6 +1,17 @@
-"""End-to-end check on synthetic data (no parquet / pyarrow needed).
+"""Tests on synthetic data (no parquet, pyarrow or RDKit needed).
 
-  python -m pytest tests  or  python tests/test_synthetic.py
+What is checked:
+* adduct and formula mass arithmetic against hand-computed values;
+* entropy similarity identities (identical = 1, disjoint = 0);
+* the full validate pipeline: library mode finds structures with spectra,
+  the analog channel beats mass-only ranking on unseen structures;
+* the external pool and 'novel' mode: a truth can only be found if the
+  external pool holds it, and w_nospec no longer leaks the answer.
+
+Synthetic structures come in scaffold "families": members share fragment
+peaks and SMILES substrings, like real analog series.
+
+  python -m pytest tests     or     python tests/test_synthetic.py
 """
 
 import sys
@@ -17,10 +28,12 @@ from massspectra.data import FrameSource
 from massspectra.pipeline import predict, validate
 from massspectra.submission import check_submission
 
+# m/z shift (ion - neutral) for the adducts used in the synthetic spectra.
 ADDUCT_SHIFT = {"[M+H]+": PROTON, "[M+Na]+": 22.989218, "[M-H]-": -PROTON}
 
 
 def test_adduct_math():
+    """Neutral mass from m/z for every adduct form used by the test set."""
     m = formula_mass("C9H8O4")                       # aspirin 180.042259
     assert abs(m - 180.042259) < 1e-5
     assert abs(neutral_mass(m + PROTON, "[M+H]+") - m) < 1e-6
@@ -35,6 +48,7 @@ def test_adduct_math():
         assert parse_adduct(a) is not None, a
 
 
+# Scaffold SMILES; each synthetic structure belongs to one family.
 SCAFFOLDS = ["c1ccc2ccccc2c1", "C1CCC(CC1)N", "O=C1C=CC(=O)C=C1", "c1ccncc1", "OC1COC(O)C(O)C1O",
              "C=CC(=O)O", "c1ccc(cc1)O", "CC(C)CC(N)C(=O)O"]
 
@@ -51,11 +65,12 @@ def synth(n_struct=400, seed=0):
     for s in range(n_struct):
         f = formulas[s % len(formulas)]
         m = formula_mass(f)
+        # family assignment mixes isomers (same formula) across families
         fam = s % len(SCAFFOLDS) if (s // len(formulas)) % 2 == 0 else (s * 7 + 3) % len(SCAFFOLDS)
-        own = rng.uniform(150, m - 5, size=rng.integers(4, 12))
+        own = rng.uniform(150, m - 5, size=rng.integers(4, 12))   # structure-specific peaks
         frags = np.sort(np.r_[fam_frags[fam], own])
         base_int = rng.uniform(0.05, 1, len(frags))
-        for _ in range(rng.integers(2, 8)):
+        for _ in range(rng.integers(2, 8)):                      # 2-7 spectra per structure
             add = rng.choice(list(ADDUCT_SHIFT))
             prec = m + ADDUCT_SHIFT[add]
             mz = frags + rng.normal(0, 0.002, len(frags)) + (ADDUCT_SHIFT[add] - PROTON)
@@ -74,6 +89,7 @@ def synth(n_struct=400, seed=0):
 
 
 def test_end_to_end():
+    """validate() on synthetic data; analog channel must beat mass-only ranking."""
     df = synth().drop(columns=["spectrum_id"])   # real train.parquet has no spectrum_id
     src = FrameSource(df)
     cfg = Config()
@@ -98,6 +114,7 @@ def test_end_to_end():
 
 
 def test_entropy_identity():
+    """Identical spectra score 1, disjoint spectra 0."""
     from massspectra.spectra import entropy_vectors, entropy_similarity
     E = entropy_vectors([[100.0, 150.0], [100.0, 150.0], [300.0]], [[1, .4], [1, .4], [1]], [400] * 3, Config())
     S = entropy_similarity(E[:1], E)
@@ -107,6 +124,7 @@ def test_entropy_identity():
 
 
 def synth_external(df, seed=1, n_decoys=600):
+    # Decoys share training formulas, so they compete with the truth by mass
     """Spectrum-less structures: decoy isomers at the training formulas + half the real structures."""
     rng = np.random.default_rng(seed)
     forms = df["molecular_formula"].unique()
@@ -124,6 +142,7 @@ def synth_external(df, seed=1, n_decoys=600):
 
 
 def test_external_and_novel():
+    """External pool merges in; 'novel' is capped by pool coverage; no w_nospec leak."""
     from massspectra.pipeline import rank
     from massspectra.metric import mrr_at_k
     df = synth().drop(columns=["spectrum_id"])

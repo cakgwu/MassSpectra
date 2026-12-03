@@ -1,7 +1,17 @@
-"""Locate competition files and read them.
+"""Locate competition files and read them efficiently.
 
-ParquetSource reads train.parquet in batches so only the rows you need
-are pulled into memory. FrameSource wraps an in-memory DataFrame (tests).
+Two "source" classes expose the same small interface used by the rest of the
+package:
+
+* ParquetSource - streams a parquet file batch by batch, so only the rows
+  needed are held in memory (train.parquet is ~2.5 M rows / ~3 GB).
+* FrameSource   - wraps an in-memory DataFrame; used by the synthetic tests.
+
+Interface: ``columns``, ``num_rows``, ``read(columns)``,
+``read_filtered(columns, key, values)`` and ``iter_frames(columns)``.
+
+train.parquet has no ``spectrum_id`` column. Both sources then supply the
+0-based row number as ``spectrum_id``; file order is fixed, so it is stable.
 """
 
 import glob
@@ -11,23 +21,34 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+# Project root = folder that holds main.py (one level above this package).
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# Columns of test.parquet (also read from train.parquet for validation queries).
 TEST_COLUMNS = [
     "molecule_id", "spectrum_id", "ms2_mzs", "ms2_normalized_intensities",
     "base_peak_intensity", "adduct", "ionization_mode", "instrument_type",
     "precursor_mz", "collision_energy_ev", "collision_energy_orig",
     "collision_energy_orig_units",
 ]
+# Columns needed to score library spectra against queries.
 SPECTRUM_COLUMNS = [
     "spectrum_id", "inchikey14", "ms2_mzs", "ms2_normalized_intensities",
     "precursor_mz", "ionization_mode", "adduct",
 ]
+# Columns needed to build the structure pool (no peak lists -> cheap to read).
 STRUCTURE_COLUMNS = ["spectrum_id", "inchikey14", "normalized_smiles", "molecular_formula"]
+
+# Required columns of external_pool.parquet (built by scripts/build_pool.py).
+EXTERNAL_COLUMNS = ["inchikey14", "normalized_smiles", "molecular_formula", "mass"]
 
 
 def find_data_dir(explicit=None):
-    """Search: --data-dir, $MASSSPECTRA_DATA, ./data, project root, /kaggle/input."""
+    """Return the folder holding test.parquet and train.parquet.
+
+    Search order: --data-dir, $MASSSPECTRA_DATA, <project>/data,
+    <project>, then anywhere under /kaggle/input (Kaggle notebooks).
+    """
     tries = [explicit, os.environ.get("MASSSPECTRA_DATA"),
              PROJECT_ROOT / "data", PROJECT_ROOT]
     for t in tries:
@@ -42,19 +63,23 @@ def find_data_dir(explicit=None):
 
 
 class ParquetSource:
-    """train.parquet has no spectrum_id column. When it is missing, the
-    0-based row number is used as spectrum_id (stable: file order)."""
+    """Batch-streaming reader for one parquet file.
+
+    If the file has no ``spectrum_id`` column, the 0-based row number is
+    added as ``spectrum_id`` (stable because file order never changes).
+    """
 
     def __init__(self, path):
         self.path = Path(path)
-        import pyarrow.parquet as pq
+        import pyarrow.parquet as pq          # imported lazily: tests run without pyarrow
         self._pq = pq
         self._file = pq.ParquetFile(self.path)
-        self._real = list(self._file.schema_arrow.names)
-        self._synth_id = "spectrum_id" not in self._real
+        self._real = list(self._file.schema_arrow.names)   # columns physically in the file
+        self._synth_id = "spectrum_id" not in self._real   # True -> supply row numbers
 
     @property
     def columns(self):
+        """Columns available to callers (real columns + synthetic spectrum_id)."""
         return self._real + (["spectrum_id"] if self._synth_id else [])
 
     @property
@@ -62,7 +87,9 @@ class ParquetSource:
         return self._file.metadata.num_rows
 
     def read(self, columns):
+        """Read whole columns (use only for light columns: no peak lists)."""
         want = [c for c in dict.fromkeys(columns) if c in self.columns]
+        # pyarrow needs at least one real column even if only spectrum_id is wanted
         real = [c for c in want if c in self._real] or self._real[:1]
         df = self._pq.read_table(self.path, columns=real).to_pandas()
         if self._synth_id and "spectrum_id" in want:
@@ -70,11 +97,11 @@ class ParquetSource:
         return df[want]
 
     def _batches(self, cols, batch_size):
-        """Arrow record batches in file order, with row-number spectrum_id if needed."""
+        """Yield Arrow record batches in file order, adding row-number IDs if needed."""
         import pyarrow as pa
         real = [c for c in cols if c in self._real] or self._real[:1]
         add_id = self._synth_id and "spectrum_id" in cols
-        offset = 0
+        offset = 0                                     # global row number of the batch start
         for batch in self._file.iter_batches(batch_size=batch_size, columns=real):
             n = batch.num_rows
             if add_id:
@@ -85,24 +112,28 @@ class ParquetSource:
             yield batch
 
     def iter_frames(self, columns, batch_size=250_000):
-        """Whole file as a sequence of DataFrames (full-pass builds)."""
+        """Yield the whole file as DataFrames of `batch_size` rows (full passes)."""
         cols = [c for c in dict.fromkeys(columns) if c in self.columns]
         for batch in self._batches(cols, batch_size):
             yield batch.to_pandas()[cols]
 
     def read_filtered(self, columns, key, values, batch_size=250_000):
-        """Rows where `key` is in `values`, read batch by batch."""
+        """Return only rows whose `key` column is in `values`.
+
+        Filtering happens in Arrow per batch, so the full file (with its peak
+        lists) is never held in memory at once.
+        """
         import pyarrow as pa
         import pyarrow.compute as pc
         cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.columns]
         value_set = pa.array(sorted(set(values)))
-        cast_cache = {}
+        cast_cache = {}                                # value_set cast once per column type
         parts = []
         for batch in self._batches(cols, batch_size):
             col = batch.column(batch.schema.get_field_index(key))
-            if pa.types.is_dictionary(col.type):
+            if pa.types.is_dictionary(col.type):       # dictionary-encoded strings -> plain
                 col = col.cast(col.type.value_type)
-            if col.type not in cast_cache:
+            if col.type not in cast_cache:             # e.g. string vs large_string, int types
                 cast_cache[col.type] = value_set.cast(col.type)
             mask = pc.is_in(col, value_set=cast_cache[col.type])
             sub = batch.filter(mask)
@@ -114,10 +145,10 @@ class ParquetSource:
 
 
 class FrameSource:
-    """Same interface as ParquetSource over a DataFrame."""
+    """Same interface as ParquetSource over an in-memory DataFrame (tests)."""
 
     def __init__(self, df):
-        if "spectrum_id" not in df.columns:      # mirror ParquetSource row-number ids
+        if "spectrum_id" not in df.columns:            # mirror ParquetSource row-number IDs
             df = df.reset_index(drop=True)
             df.insert(0, "spectrum_id", np.arange(len(df), dtype=np.int64))
         self.df = df
@@ -143,11 +174,12 @@ class FrameSource:
             yield self.df.iloc[s:s + batch_size][cols].reset_index(drop=True)
 
 
-EXTERNAL_COLUMNS = ["inchikey14", "normalized_smiles", "molecular_formula", "mass"]
-
-
 def find_external_pool(setting="auto", data_dir=None):
-    """Path to external_pool.parquet, or None. setting: 'auto', '' (off) or a path."""
+    """Return the path of external_pool.parquet, or None.
+
+    setting: 'auto' searches <data_dir>, <project>/data, <project> and
+    /kaggle/input; '' disables the pool; anything else is an explicit path.
+    """
     if not setting:
         return None
     if setting != "auto":
@@ -166,6 +198,7 @@ def find_external_pool(setting="auto", data_dir=None):
 
 
 def load_external_pool(setting="auto", data_dir=None, log=print):
+    """Load the external pool as a DataFrame, or return None if there is none."""
     p = find_external_pool(setting, data_dir)
     if p is None:
         log("[external] no external_pool.parquet found - training structures only")
@@ -179,5 +212,6 @@ def load_external_pool(setting="auto", data_dir=None, log=print):
 
 
 def open_sources(data_dir=None):
+    """Return (data_dir, train_source, test_source)."""
     d = find_data_dir(data_dir)
     return d, ParquetSource(d / "train.parquet"), ParquetSource(d / "test.parquet")

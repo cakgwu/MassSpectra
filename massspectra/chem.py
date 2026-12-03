@@ -1,11 +1,23 @@
-"""Monoisotopic masses, formula parsing and adduct -> neutral mass. No RDKit needed."""
+"""Exact masses, formula parsing and adduct handling (no RDKit needed).
+
+Used to turn each spectrum's precursor m/z + adduct into the neutral
+monoisotopic mass M of the molecule, and each structure's molecular formula
+into its mass, so candidates can be retrieved by mass.
+
+Adduct convention: an ion [kM + delta]^z has
+    m/z = (k*M + delta - z*m_e) / |z|
+where delta is the summed mass of added/removed groups and m_e the electron
+mass (a positive ion has lost z electrons).
+"""
 
 import re
 import math
 from functools import lru_cache
 
-ELECTRON = 0.000548579909
-PROTON = 1.007276466812
+ELECTRON = 0.000548579909      # electron mass (Da)
+PROTON = 1.007276466812        # proton mass = H atom - electron (Da)
+
+# Monoisotopic masses of the most abundant isotope of each element (Da).
 
 MASSES = {
     "H": 1.00782503207, "D": 2.0141017778, "C": 12.0, "N": 14.0030740048,
@@ -38,35 +50,43 @@ TEST_ADDUCTS = (
     "[M-H]-", "[M-H2O-H]-", "[M+CH2O2-H]-", "[M+Cl]-",
 )
 
+# Element symbol + optional count, e.g. "Cl2" -> ("Cl", "2").
 _ELEM_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
+# Whole adduct: "[" k "M" body "]" charge, e.g. "[2M+H]+", "[M-H2O+H]+", "[M+2H]2+".
 _ADDUCT_RE = re.compile(r"^\[(\d*)M([^\]]*)\](\d*)([+-]+)(\d*)$")
+# One body term: sign, optional multiplier, formula/alias, e.g. "-2H2O" or "+CH2O2".
 _TERM_RE = re.compile(r"([+-])(\d*)([A-Z][A-Za-z0-9]*)")
 
 
 @lru_cache(maxsize=None)
 def formula_mass(formula):
-    """Monoisotopic mass of a neutral formula string, NaN if unparseable."""
+    """Monoisotopic mass of a neutral formula string (e.g. "C9H8O4"); NaN if unparseable.
+
+    Cached: the training set has far fewer unique formulas than spectra.
+    """
     if not isinstance(formula, str) or not formula:
         return math.nan
     f = formula.strip()
     f = ALIASES.get(f, f)
     f = re.sub(r"[+-]\d*$", "", f)          # strip a trailing charge
-    total, consumed = 0.0, 0
+    total, consumed = 0.0, 0                # consumed = characters matched by the regex
     for elem, n in _ELEM_RE.findall(f):
         if elem not in MASSES:
             return math.nan
         total += MASSES[elem] * (int(n) if n else 1)
         consumed += len(elem) + len(n)
-    if consumed != len(f):
+    if consumed != len(f):                  # leftover characters -> not a plain formula
         return math.nan
     return total
 
 
 @lru_cache(maxsize=None)
 def parse_adduct(adduct):
-    """Return (k_mult, delta_mass, signed_charge) or None.
+    """Parse an adduct string into (k, delta, z), or None if unparseable.
 
-    ion m/z = (k*M + delta - z*ELECTRON) / |z|
+    k: molecule multiplier (2 for [2M+H]+); delta: summed mass of the added
+    and removed groups (Da); z: signed charge.
+    Then ion m/z = (k*M + delta - z*ELECTRON) / |z|.
     """
     if not isinstance(adduct, str):
         return None
@@ -75,13 +95,14 @@ def parse_adduct(adduct):
         return None
     k_s, body, z_pre, signs, z_post = m.groups()
     k = int(k_s) if k_s else 1
+    # Charge may be written "2+", "+2" or "++"
     if z_pre or z_post:
         zabs = int(z_pre or z_post)
     else:
         zabs = len(signs)
     z = zabs if signs[0] == "+" else -zabs
     delta = 0.0
-    pos = 0
+    pos = 0                                 # terms must tile the body with no gaps
     for t in _TERM_RE.finditer(body):
         if t.start() != pos:
             return None
@@ -97,9 +118,10 @@ def parse_adduct(adduct):
 
 
 def neutral_mass(precursor_mz, adduct, ionization_mode=None):
-    """Neutral monoisotopic mass from precursor m/z and adduct.
+    """Neutral monoisotopic mass M from precursor m/z and adduct.
 
-    Falls back to [M+H]+ / [M-H]- by polarity when the adduct is unknown.
+    Inverts m/z = (k*M + delta - z*m_e)/|z|. If the adduct cannot be parsed,
+    falls back to [M+H]+ or [M-H]- according to the ionisation mode.
     """
     p = parse_adduct(adduct)
     if p is None:
@@ -111,4 +133,5 @@ def neutral_mass(precursor_mz, adduct, ionization_mode=None):
 
 
 def ppm_error(observed, theoretical):
+    """Signed mass error in parts per million."""
     return (observed - theoretical) / theoretical * 1e6

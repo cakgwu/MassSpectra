@@ -1,19 +1,26 @@
-"""MRR@25 as used by the competition.
+"""MRR@25, the competition metric, plus the competition's structure key.
 
-Correct = same InChIKey14 after RDKit tautomer canonicalisation.
-Training structures already carry inchikey14, so local validation
-compares those directly. smiles_to_ik14 is provided for RDKit users.
+A guess is correct when its InChIKey14 (first block of the InChIKey: 2D
+connectivity, stereochemistry ignored) matches the answer's, after RDKit
+tautomer canonicalisation. Training structures already carry `inchikey14`,
+so local validation compares those keys directly. smiles_to_ik14() is
+provided for computing the key from a SMILES string with RDKit.
 """
 
 import numpy as np
 
 
 def mrr_at_k(pred, truth, k=25):
-    """pred: {molecule_id: [ik14, ...]}, truth: {molecule_id: ik14}."""
+    """Mean reciprocal rank of the first correct guess within the top k.
+
+    pred:  {molecule_id: [ik14, ...]} ranked guesses, best first.
+    truth: {molecule_id: ik14} answers.
+    Returns mrr@25 plus top-1 / top-5 / hit@25 rates and the molecule count.
+    """
     rr, ranks = [], []
     for mol, true_key in truth.items():
         guesses = pred.get(mol, [])[:k]
-        rank = 0
+        rank = 0                   # 0 = not found in the top k
         seen = set()
         pos = 0
         for g in guesses:
@@ -37,7 +44,11 @@ def mrr_at_k(pred, truth, k=25):
 
 
 def smiles_to_ik14(smiles):
-    """Competition key for a SMILES string (needs RDKit; None on failure)."""
+    """Competition key for a SMILES string: tautomer-canonical InChIKey14.
+
+    Needs RDKit (the metric pins 2026.03.3). Returns None if the SMILES cannot
+    be parsed or canonicalised.
+    """
     try:
         from rdkit import Chem, RDLogger
         from rdkit.Chem.MolStandardize import rdMolStandardize

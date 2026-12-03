@@ -2,10 +2,14 @@
 
   python main.py inspect                      # schema, counts, adducts
   python main.py validate --n-mols 300        # local MRR@25 on held-out structures
+  python main.py validate --sample-from external   # held-out natural products (novel mode)
+  python main.py sweep --grid w_ent=0,0.5,1 --grid w_nospec=0,0.1
   python main.py predict                      # writes submission.csv
   python main.py check submission.csv         # rule check before upload
-  python main.py sweep --grid w_analog=0,0.5,1 --grid w_nospec=0,0.1 --blend 0.25
-  any command: --data-dir PATH  --set ppm_tol=8 --set w_nl=0.5
+
+Global options (before the command):
+  --data-dir PATH     folder with train.parquet / test.parquet
+  --set NAME=VALUE    override any Config field (repeatable)
 """
 
 import argparse
@@ -15,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import pandas as pd
+
 from massspectra import VERSION, PROJECT
 from massspectra.config import Config
 from massspectra.data import load_external_pool, open_sources
@@ -23,10 +29,18 @@ from massspectra.metric import mrr_at_k
 from massspectra.pipeline import predict, rank, validate, validation_contexts
 from massspectra.submission import write_submission, check_submission
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent       # project root; runs/ and submission.csv go here
+
+
+def _runs_dir():
+    """runs/ folder for validation and sweep records (created on demand)."""
+    out = ROOT / "runs"
+    out.mkdir(exist_ok=True)
+    return out
 
 
 def cmd_inspect(args, cfg):
+    """Print file schemas, row counts and the test set's adducts."""
     d, train, test = open_sources(args.data_dir)
     print(f"data dir: {d}")
     for name, src in (("train", train), ("test", test)):
@@ -39,20 +53,22 @@ def cmd_inspect(args, cfg):
 
 
 def cmd_validate(args, cfg):
+    """Score held-out training structures; print diagnostics; save a JSON record."""
     d, train, _ = open_sources(args.data_dir)
     t0 = time.time()
     ext = load_external_pool(cfg.external_pool, d)
+    # 'all' (library/unseen/novel) needs an external pool; otherwise library/unseen
     mode = args.mode or ("all" if ext is not None else "both")
     res, ctxs, truth = validate(train, cfg, n_mols=args.n_mols, mode=mode,
                                 instrument=args.instrument or None, ingest_lib=args.ingest_lib,
-                                external=ext)
-    out = ROOT / "runs"
-    out.mkdir(exist_ok=True)
+                                external=ext, sample_from=args.sample_from)
+    out = _runs_dir()
     stamp = time.strftime("%Y%m%d_%H%M%S")
     for m, ctx in ctxs.items():
-        d = diagnose(ctx, truth, cfg)
-        d.to_csv(out / f"diag_{m}_{stamp}.csv", index=False)
-        print(f"[diagnose:{m}]\n{summarize(d, cfg.top_k)}")
+        dg = diagnose(ctx, truth, cfg)
+        dg.to_csv(out / f"diag_{m}_{stamp}.csv", index=False)
+        print(f"[diagnose:{m}]\n{summarize(dg, cfg.top_k)}")
+    # Blend approximates the Kaggle mix: class-1 share + the rest from novel/unseen
     other = "novel" if "novel" in res else "unseen"
     if "library" in res and other in res:
         b = args.blend * res["library"]["mrr@25"] + (1 - args.blend) * res[other]["mrr@25"]
@@ -60,45 +76,49 @@ def cmd_validate(args, cfg):
         if other == "unseen":
             print("[validate] note: without an external pool 'unseen' over-rewards w_nospec")
     rec = {"version": VERSION, "config": cfg.as_dict(), "n_mols": args.n_mols,
-           "results": res, "seconds": round(time.time() - t0)}
+           "sample_from": args.sample_from, "results": res, "seconds": round(time.time() - t0)}
     (out / f"validate_{stamp}.json").write_text(json.dumps(rec, indent=2))
     print(f"saved runs/validate_{stamp}.json")
 
 
 def cmd_sweep(args, cfg):
-    """Prepare validation once, then re-rank over a grid of scoring weights."""
+    """Prepare validation once, then re-rank over a grid of scoring weights.
+
+    Only weights used by pipeline.rank() can be swept (w_ent, w_analog,
+    w_nospec, w_ppm, w_prior); anything else needs a new prepare().
+    """
     d, train, _ = open_sources(args.data_dir)
     ext = load_external_pool(cfg.external_pool, d)
     ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols,
                                       mode="all" if ext is not None else "both",
-                                      instrument=args.instrument or None, external=ext)
+                                      instrument=args.instrument or None, external=ext,
+                                      sample_from=args.sample_from)
     other = "novel" if "novel" in ctxs else "unseen"
+    # --grid name=v1,v2,... -> parallel lists of names and value lists
     names, values = [], []
     for g in args.grid:
         k, _, v = g.partition("=")
         names.append(k.strip())
         values.append([x for x in v.split(",") if x.strip()])
     rows = []
-    for combo in itertools.product(*values):
+    for combo in itertools.product(*values):                 # every combination
         c = Config(**cfg.as_dict()).update([f"{n}={v}" for n, v in zip(names, combo)])
         r = dict(zip(names, combo))
         for m, ctx in ctxs.items():
             r[m] = mrr_at_k(rank(ctx, c)[1], truth, c.top_k)["mrr@25"]
         r["blend"] = args.blend * r["library"] + (1 - args.blend) * r[other]
         rows.append(r)
-    import pandas as pd
     tab = pd.DataFrame(rows).sort_values("blend", ascending=False)
     print(f"blend = {args.blend:g} library + {1 - args.blend:g} {other}")
     print(tab.head(args.show).to_string(index=False, float_format=lambda x: f"{x:.4f}"))
-    out = ROOT / "runs"
-    out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    tab.to_csv(out / f"sweep_{stamp}.csv", index=False)
+    tab.to_csv(_runs_dir() / f"sweep_{stamp}.csv", index=False)
     print(f"saved runs/sweep_{stamp}.csv  (best: " + ", ".join(
         f"{n}={tab.iloc[0][n]}" for n in names) + ")")
 
 
 def cmd_predict(args, cfg):
+    """Rank the test set and write submission.csv (format check only locally)."""
     d, train, test = open_sources(args.data_dir)
     test_df = test.read(test.columns)
     sub, _ = predict(test_df, train, cfg, external=load_external_pool(cfg.external_pool, d))
@@ -109,45 +129,57 @@ def cmd_predict(args, cfg):
 
 
 def cmd_check(args, cfg):
+    """Check a submission file against the rejection rules (exit code 1 on problems)."""
     expected = None
     try:
         _, _, test = open_sources(args.data_dir)
         expected = test.read(["molecule_id"])["molecule_id"].unique()
     except FileNotFoundError:
-        pass
+        pass                                                # check format only
     probs = check_submission(args.file, expected)
     print("OK" if not probs else "\n".join(probs))
     return 1 if probs else 0
 
 
 def main(argv=None):
+    """Parse arguments, build the Config, dispatch to a command."""
     p = argparse.ArgumentParser(prog=PROJECT, description=f"{PROJECT} V{VERSION}")
     p.add_argument("--data-dir", default=None)
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     sub = p.add_subparsers(dest="cmd", required=True)
+
     sub.add_parser("inspect")
+
     v = sub.add_parser("validate")
     v.add_argument("--n-mols", type=int, default=300)
     v.add_argument("--mode", choices=["library", "unseen", "novel", "both", "all"], default=None,
                    help="default: all with an external pool, else both")
     v.add_argument("--instrument", default="timsTOF", help="'' for all instruments")
     v.add_argument("--ingest-lib", default=None)
+    v.add_argument("--sample-from", choices=["train", "external"], default="train",
+                   help="external: held-out structures must also be in the external pool")
     v.add_argument("--blend", type=float, default=0.25, help="share of class-1-like molecules")
+
     sw = sub.add_parser("sweep")
     sw.add_argument("--n-mols", type=int, default=300)
     sw.add_argument("--instrument", default="timsTOF")
+    sw.add_argument("--sample-from", choices=["train", "external"], default="train")
     sw.add_argument("--grid", action="append", default=[], metavar="NAME=v1,v2,...")
     sw.add_argument("--blend", type=float, default=0.25)
     sw.add_argument("--show", type=int, default=15)
+
     pr = sub.add_parser("predict")
     pr.add_argument("--out", default=str(ROOT / "submission.csv"))
+
     c = sub.add_parser("check")
     c.add_argument("file")
+
     args = p.parse_args(argv)
     cfg = Config().update(args.set)
     print(f"{PROJECT} V{VERSION}")
-    return {"inspect": cmd_inspect, "validate": cmd_validate,
-            "predict": cmd_predict, "check": cmd_check, "sweep": cmd_sweep}[args.cmd](args, cfg) or 0
+    commands = {"inspect": cmd_inspect, "validate": cmd_validate, "sweep": cmd_sweep,
+                "predict": cmd_predict, "check": cmd_check}
+    return commands[args.cmd](args, cfg) or 0
 
 
 if __name__ == "__main__":

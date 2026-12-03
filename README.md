@@ -1,4 +1,4 @@
-# MassSpectra
+# MassSpectra V1.3.1
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -14,7 +14,9 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.2 | Analog channel (global spectral index + fingerprint Tanimoto), miss diagnostics, weight sweep | — |
 | V1.2.1 | Notebook installs RDKit offline from an attached wheel dataset; `w_analog=0.5` | 0.151 Kaggle |
 | V1.2.1 | Sweep: `w_analog` 0 → 8 on 300 molecules | 0.590 → 0.753 (local, library) |
-| V1.3 | External candidate pool (COCONUT), spectral entropy similarity, `novel` validation mode, `w_analog=8` | pending |
+| V1.3 | External candidate pool (COCONUT, 466,123 structures), spectral entropy similarity, `novel` validation mode, `w_analog=8` | 0.775 (local, library) |
+| V1.3 | Sweep: `w_ent` 0 → 1 (`w_nospec=0`) | 0.764 → 0.781 (local, library) |
+| V1.3.1 | Full code comments; defaults `w_ent=1`, `w_nospec=0.1`; `--sample-from external` | pending |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -23,7 +25,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 1. **Neutral mass.** Each spectrum's neutral mass M comes from `precursor_mz` and the adduct, using exact monoisotopic masses and no RDKit. Each molecule takes the median over its spectra.
 2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. An optional **external pool** (`external_pool.parquet`, built from COCONUT 2.0 by `scripts/build_pool.py`) adds structures with no spectra. The pool keeps structures within 30 ppm, at most 500, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
 3. **Library.** Only the candidates' spectra are read from `train.parquet`, in batches, with at most 64 per structure.
-4. **Direct similarity.** (a) Cosine: binned (0.01 Da), sqrt-weighted, L2-normalised; fragment plus neutral-loss (precursor − fragment); the query side also fills the neighbouring bin. (b) Weighted spectral entropy similarity (0.02 Da bins, L1-normalised). Both compare within the same polarity only. Direct = (1 − `w_ent`) · cosine + `w_ent` · entropy, each aggregated as 0.6 · max + 0.4 · mean of the best match per query spectrum.
+4. **Direct similarity.** (a) Cosine: binned (0.01 Da), sqrt-weighted, L2-normalised; fragment plus neutral-loss (precursor − fragment); the query side also fills the neighbouring bin. (b) Weighted spectral entropy similarity (0.02 Da bins, L1-normalised). Both compare within the same polarity only. Direct = (1 − `w_ent`) · cosine + `w_ent` · entropy (default `w_ent=1`: entropy only), each aggregated as 0.6 · max + 0.4 · mean of the best match per query spectrum.
 5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
 6. **Ranking.** Direct + `w_analog` · analog + small bonuses for low ppm error and many library spectra + `w_nospec` for candidates with no library spectra.
 7. **Submit.** The top 25 unique InChIKey14s are written as their SMILES, joined by `;`. `scripts/build_notebook.py` embeds the package in `kaggle/massspectra.ipynb`. Kaggle reruns it with internet off on the hidden test set (≈400 molecules, ≈1,500 Bruker timsTOF spectra).
@@ -32,7 +34,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 
 - **library:** held-out spectra only; the structure keeps other spectra in the library (≈ class 1).
 - **unseen:** all spectra of the structure removed; the structure stays in the pool. Diagnostic only.
-- **novel:** all spectra removed, and the structure dropped from the training-derived pool. It is a candidate only if the external pool holds it (≈ class 2). Runs when an external pool is present.
+- **novel:** all spectra removed, and the structure dropped from the training-derived pool. It is a candidate only if the external pool holds it (≈ class 2). Runs when an external pool is present. Use `--sample-from external` so the held-out structures are natural products the pool can contain.
 - **blend:** 0.25 · library + 0.75 · novel (or unseen without a pool). The 0.25 is the class-1 share implied by the first Kaggle score.
 
 ## Findings
@@ -45,6 +47,9 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - Kaggle 0.154 against local library 0.617: the hidden test set is mostly molecules without library spectra (class 2/3). Candidate coverage, not spectral matching, limits the score.
 - `train.parquet` has no `spectrum_id` column. The 0-based row number serves as a stable ID.
 - The visible `test.parquet` is a dummy copy of training spectra. Local `predict` output checks the format only.
+- Entropy similarity beats cosine on library mode: 0.764 (cosine) → 0.775 (50/50) → 0.781 (entropy only).
+- COCONUT adds 440,380 structures not in training. None of the 300 default (timsTOF) validation structures are in COCONUT: the timsTOF training spectra are mostly non-natural-product compounds, unlike the hidden test set. `--sample-from external` fixes the validation sample.
+- `w_nospec=0.1` costs 0.001 on library mode and adds 0.05 on unseen mode once spectrum-less COCONUT decoys compete with the truth.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 
 ## Tooling
@@ -53,6 +58,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 |---|---|
 | `inspect` | Schema, row counts, test adducts, spectra per molecule |
 | `validate` | Local MRR@25 on held-out training structures (`--mode library`, `unseen`, `novel`, `both`, `all`; `--n-mols`); miss diagnostics in `runs/diag_*.csv`; blend score (`--blend`) |
+| `--sample-from external` | `validate` / `sweep` option: hold out only training structures that are also in the external pool |
 | `sweep` | Prepare validation once, then re-rank over weight grids (`--grid w_ent=0,0.5,1`); results in `runs/sweep_*.csv` |
 | `predict` | Ranked SMILES for test.parquet → `submission.csv` |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
