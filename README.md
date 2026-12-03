@@ -1,4 +1,4 @@
-# MassSpectra V1.4
+# MassSpectra V1.4.1
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -21,6 +21,7 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.3.2 | Multi-source external pool (COCONUT + PubChemLite), `external_sources` filter, validation sampling fix | pending |
 | V1.3.3 | Per-molecule results tables: validation (guess, correct?, true compound) and predictions (top-5 guesses) | — |
 | V1.4 | Fixed local benchmarks: `make-testset`, `evaluate` (per class and per slice), `sweep --testset`; NP Classifier pathway carried into the pool | pending |
+| V1.4.1 | `scripts/extract_surechembl.py`: natural-product slice of SureChEMBL (patents by CPC code, mentions in claims, abstract or title) as an optional third pool source | pending |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -88,6 +89,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
 | `--set name=value` | Override any `Config` field (tolerances, bins, weights, `external_pool`) |
 | `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure; `np_pathway` kept when an input has an NP Classifier pathway column, as COCONUT does) |
+| `scripts/extract_surechembl.py` | SureChEMBL bulk Parquet → `data/surechembl_np.csv`: patents whose CPC codes start with `--cpc` (default A61K36), compounds they mention in `--fields` (default Claims, Abstract, Title), seen in at least `--min-patents`; optional RDKit NP-likeness filter `--np-score-min`. Streams the tables in batches |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
@@ -109,6 +111,7 @@ Every external dataset used, with version, license and citation. Entries are add
 | Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
 | COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Versioned dataset holding `external_pool.parquet` |
 | PubChemLite for Exposomics | `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Same `external_pool.parquet` dataset |
+| SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | CC BY-SA 3.0 as for ChEMBL data: verify against the FTP release's licence file. Share-alike applies to a published pool containing it | Same `external_pool.parquet` dataset, when included |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**
@@ -116,6 +119,8 @@ Every external dataset used, with version, license and citation. Entries are add
 - Enveda. *Enveda CASMI 2026 – Molecule ID From Mass Spectra* [Kaggle competition]. https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra
 - Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). COCONUT 2.0: a comprehensive overhaul and curation of the collection of open natural products database. *Nucleic Acids Research, 53*(D1), D634–D643. https://doi.org/10.1093/nar/gkae1063. Data: https://coconut.naturalproducts.net/download
 - Schymanski, E. L., Kondić, T., Neumann, S., Thiessen, P. A., Zhang, J., & Bolton, E. E. (2021). Empowering large chemical knowledge bases for exposomics: PubChemLite meets MetFrag. *Journal of Cheminformatics, 13*, 19. https://doi.org/10.1186/s13321-021-00489-0. Data: LCSB, University of Luxembourg & NIH/NLM/NCBI, *PubChemLite for Exposomics* [dataset], Zenodo. https://zenodo.org/records/13589676
+- Papadatos, G., Davies, M., Dedman, N., Chambers, J., Gaulton, A., Siddle, J., Koks, R., Irvine, S. A., Pettersson, J., Goncharoff, N., Hersey, A., & Overington, J. P. (2016). SureChEMBL: a large-scale, chemically annotated patent document database. *Nucleic Acids Research, 44*(D1), D1220–D1228. https://doi.org/10.1093/nar/gkv1253. Data: https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/
+- Ertl, P., Roggo, S., & Schuffenhauer, A. (2008). Natural product-likeness score and its application for prioritization of compound libraries. *Journal of Chemical Information and Modeling, 48*(1), 68–74. https://doi.org/10.1021/ci700286x (optional `--np-score-min` filter)
 - Landrum, G., et al. *RDKit: Open-source cheminformatics*. https://www.rdkit.org (BSD 3-Clause; wheel redistributed unmodified from PyPI).
 
 ## Acknowledgements

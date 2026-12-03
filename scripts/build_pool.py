@@ -75,9 +75,9 @@ def convert(smiles):
 
 
 def source_name(path):
-    """Source tag from the file name: coconut / pubchemlite / else the file stem."""
+    """Source tag from the file name: coconut / pubchemlite / surechembl / else the file stem."""
     stem = Path(path).name.lower()
-    for tag in ("coconut", "pubchemlite"):
+    for tag in ("coconut", "pubchemlite", "surechembl"):
         if tag in stem:
             return tag
     return Path(path).stem.split(".")[0]
