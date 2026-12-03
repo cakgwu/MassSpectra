@@ -53,8 +53,8 @@ class Config:
     analog_power: float = 3.0        # neighbour weight = match score ** power
     fp_method: str = "auto"          # auto | rdkit (Morgan r=2) | ngram (SMILES n-grams)
     fp_bits: int = 2048              # fingerprint length
-    w_analog: float = 8.0            # weight of neighbour-weighted Tanimoto (sweep V1.2.1)
-    w_nospec: float = 0.1            # bonus for candidates with no library spectra (sweep V1.3;
+    w_analog: float = 2.0            # weight of neighbour-weighted Tanimoto (Kaggle B, V1.4.1)
+    w_nospec: float = 0.6            # bonus for candidates with no library spectra (Kaggle B;
                                      # only meaningful with an external pool)
 
     # ------------------------------------------------------------------
@@ -69,6 +69,14 @@ class Config:
     external_pool: str = "auto"      # auto (finds pool_*.parquet / external_pool.parquet) | '' (off)
                                      # | file, folder or comma list of them
     external_sources: str = ""       # '' = all sources; else comma list, e.g. "coconut"
+
+    # ------------------------------------------------------------------
+    # Kaggle calibration (V1.4.4)
+    # ------------------------------------------------------------------
+    # Estimated Kaggle MRR@25 = sum of weight_k x benchmark MRR@25 of class k.
+    # Fitted to two submissions: A (bench 0.887 / 0.316 -> Kaggle 0.223) and
+    # B (0.870 / 0.403 -> 0.242). Refit as more submissions come in.
+    kaggle_mix: str = "0.163,0.249,0"
 
     # ------------------------------------------------------------------
     # I/O and reproducibility

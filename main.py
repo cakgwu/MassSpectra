@@ -24,7 +24,7 @@ from pathlib import Path
 import pandas as pd
 
 from massspectra import VERSION, PROJECT
-from massspectra.benchmark import (benchmark_results, evaluate_context,
+from massspectra.benchmark import (benchmark_results, estimate_kaggle, evaluate_context,
                                    make_testset, slice_report)
 from massspectra.config import Config
 from massspectra.data import load_external_pool, open_sources
@@ -123,14 +123,15 @@ def cmd_sweep(args, cfg):
             res = benchmark_results(ctx, answers, c)
             for k, g in res.groupby("novelty_class"):
                 r[f"class{k}"] = g["reciprocal_rank"].mean()
-            r["blend"] = res["reciprocal_rank"].mean()     # the benchmark's own class mix
+            r["bench"] = res["reciprocal_rank"].mean()     # the benchmark's own class mix
+            r["blend"] = estimate_kaggle(res, c.kaggle_mix)  # sort key: est. Kaggle
         else:
             for m, ctx in ctxs.items():
                 r[m] = mrr_at_k(rank(ctx, c)[1], truth, c.top_k)["mrr@25"]
             r["blend"] = args.blend * r["library"] + (1 - args.blend) * r[other]
         rows.append(r)
     tab = pd.DataFrame(rows).sort_values("blend", ascending=False)
-    print(f"blend = {'benchmark ' + args.testset + ' MRR@25' if bench else f'{args.blend:g} library + {1 - args.blend:g} {other}'}")
+    print(f"blend = {'est. Kaggle MRR@25 (kaggle_mix ' + cfg.kaggle_mix + ')' if bench else f'{args.blend:g} library + {1 - args.blend:g} {other}'}")
     print(tab.head(args.show).to_string(index=False, float_format=lambda x: f"{x:.4f}"))
     stamp = time.strftime("%Y%m%d_%H%M%S")
     tab.to_csv(_runs_dir() / f"sweep_{stamp}.csv", index=False)
@@ -164,9 +165,11 @@ def cmd_evaluate(args, cfg):
           f"seed {meta['seed']}")
     print(rep.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
     overall = float(rep.iloc[0]["mrr@25"])
-    print(f"[evaluate] MRR@25 = {overall:.4f}  (est. Kaggle if the class mix is right)")
+    est = estimate_kaggle(res, cfg.kaggle_mix)
+    print(f"[evaluate] benchmark MRR@25 = {overall:.4f}")
+    print(f"[evaluate] est. Kaggle MRR@25 = {est:.4f}  (kaggle_mix {cfg.kaggle_mix})")
     rec = {"version": VERSION, "testset": args.testset, "testset_meta": meta,
-           "config": cfg.as_dict(), "mrr@25": overall,
+           "config": cfg.as_dict(), "mrr@25": overall, "est_kaggle": est,
            "by_class": {str(k): float(v) for k, v in
                         res.groupby("novelty_class")["reciprocal_rank"].mean().items()},
            "seconds": round(time.time() - t0)}

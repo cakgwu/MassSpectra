@@ -99,10 +99,13 @@ def test_end_to_end():
     # analog channel must beat mass-only ranking on unseen structures
     from massspectra.pipeline import rank
     from massspectra.metric import mrr_at_k
-    off = Config().update(["w_analog=0"])
+    # (w_nospec=0 on both arms: without an external pool it would leak the answer)
+    off = Config().update(["w_analog=0", "w_nospec=0"])
+    on = Config().update(["w_nospec=0"])
     base = mrr_at_k(rank(ctxs["unseen"], off)[1], truth)["mrr@25"]
-    print(f"unseen mrr@25: analog off {base:.4f} -> on {res['unseen']['mrr@25']:.4f}")
-    assert res["unseen"]["mrr@25"] > base, (base, res["unseen"])
+    with_analog = mrr_at_k(rank(ctxs["unseen"], on)[1], truth)["mrr@25"]
+    print(f"unseen mrr@25: analog off {base:.4f} -> on {with_analog:.4f}")
+    assert with_analog > base, (base, with_analog)
     from massspectra.diagnostics import diagnose, summarize
     print(summarize(diagnose(ctxs["library"], truth, cfg)))
     test = df[df["inchikey14"].isin(df["inchikey14"].unique()[:30])].copy()

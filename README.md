@@ -1,4 +1,4 @@
-# MassSpectra V1.4.3
+# MassSpectra V1.4.4
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -26,6 +26,8 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.4.1 | Kaggle submission A: COCONUT + PubChemLite pool, `w_analog=4`, `w_nospec=0.2`, `w_ent=1` (bench400 0.380) | **0.223 Kaggle** |
 | V1.4.2 | SureChEMBL extractor fitted to the 2026-11-03 files: `fields.field_name`, list-typed `cpc` matched inside Arrow | — |
 | V1.4.3 | One pool file per source (`build_pool.py --split` → `pool_<source>.parquet`), merged at load; each Kaggle dataset keeps its own license | — |
+| V1.4.1 | Kaggle submission B: `w_analog=2`, `w_nospec=0.6` (bench400 0.419) | **0.242 Kaggle** |
+| V1.4.4 | Defaults = B; Kaggle calibration `kaggle_mix` 0.163 / 0.249 / 0 → `evaluate` and `sweep` print est. Kaggle MRR@25 | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -76,6 +78,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - Combined pool: 840,294 structures (COCONUT 466,123 + PubChemLite 446,244; 72,073 shared).
 - `bench400` (V1.4): MRR@25 0.366. Class 1 0.870, class 2 0.298, class 3 0 by design. Weakest slices: 50+ same-formula isomers (0.297) and molecules below 200 Da (0.302). Negative mode scores higher than positive (0.465 vs 0.339). The 0.366 is above every Kaggle score so far (0.154), so the class mix or the class-1 difficulty is optimistic until calibrated against Kaggle. Submission A (bench400 0.380) scored 0.223 on Kaggle: +45 % over V1.1.
 - Each external source adds coverage and also dilutes: more same-mass decoys per molecule. Local `novel` mode measures the dilution; only Kaggle measures the coverage gain.
+- Calibration from two submissions (A 0.223, B 0.242): Kaggle ≈ 0.163 × class-1 MRR + 0.249 × class-2 MRR on bench400. The rest (~59 %) behaves like class 3: unreachable from the current pools. B's stronger spectrum-less bonus wins on Kaggle because class 2 carries more weight than class 1 there.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 - Pool sources carry different licenses (CC0, CC BY, CC BY-SA). One combined file would have to carry the strictest terms, so V1.4.3 keeps one file, and one Kaggle dataset, per source.
 
@@ -88,8 +91,8 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `--sample-from external` | `validate` / `sweep` option: hold out only training structures that are also in the external pool |
 | `runs/results_<mode>_<time>.csv` | Written by `validate`, one row per held-out molecule: the unknown (spectra count, adducts, precursor m/z, neutral mass, top 8 peaks), the model's top guess (SMILES, InChIKey14, score, training/external), `correct` (rank 1), `true_rank` (0 = outside the top 25), `true_in_candidates`, and the correct compound (SMILES, InChIKey14) |
 | `make-testset --name N` | Build `testsets/N/` (`--n-mols 400`, `--mix 0.25,0.5,0.25`, `--seed 42`, `--instrument timsTOF`). `testsets/` is git-ignored: it holds competition-derived data |
-| `evaluate --testset N` | Score a saved benchmark; prints per-class and per-slice MRR@25; writes `runs/eval_N_<time>_results.csv`, `_slices.csv` and `.json` |
-| `sweep --testset N` | Weight sweep on a saved benchmark: columns per novelty class, plus the benchmark MRR@25 as `blend` |
+| `evaluate --testset N` | Score a saved benchmark; prints per-class and per-slice MRR@25 and the estimated Kaggle score (`kaggle_mix`); writes `runs/eval_N_<time>_results.csv`, `_slices.csv` and `.json` |
+| `sweep --testset N` | Weight sweep on a saved benchmark: columns per novelty class, `bench` (benchmark MRR@25), and `blend` = est. Kaggle MRR@25 (sort key) |
 | `sweep` | Prepare validation once, then re-rank over weight grids (`--grid w_ent=0,0.5,1`); results in `runs/sweep_*.csv` |
 | `predict` | Ranked SMILES for test.parquet → `submission.csv`, plus `runs/predictions_<time>.csv`: each test molecule with its top-5 guesses, scores and source (training / external). The Kaggle notebook writes the same table as `predictions_detail.csv`. |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
@@ -117,7 +120,7 @@ Every external dataset used, with version, license and citation. Entries are add
 |---|---|---|---|---|
 | Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
 | COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Own versioned dataset holding `pool_coconut.parquet` (CC0) |
-| PubChemLite for Exposomics | `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
+| PubChemLite for Exposomics | v3.3.0, `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
 | SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | CC BY-SA 3.0 as for ChEMBL data: verify against the FTP release's licence file. Share-alike applies to a published pool containing it | Own versioned dataset holding `pool_surechembl.parquet` (CC BY-SA), only if used |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
@@ -125,7 +128,7 @@ Every external dataset used, with version, license and citation. Entries are add
 
 - Enveda. *Enveda CASMI 2026 – Molecule ID From Mass Spectra* [Kaggle competition]. https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra
 - Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). COCONUT 2.0: a comprehensive overhaul and curation of the collection of open natural products database. *Nucleic Acids Research, 53*(D1), D634–D643. https://doi.org/10.1093/nar/gkae1063. Data: https://coconut.naturalproducts.net/download
-- Schymanski, E. L., Kondić, T., Neumann, S., Thiessen, P. A., Zhang, J., & Bolton, E. E. (2021). Empowering large chemical knowledge bases for exposomics: PubChemLite meets MetFrag. *Journal of Cheminformatics, 13*, 19. https://doi.org/10.1186/s13321-021-00489-0. Data: LCSB, University of Luxembourg & NIH/NLM/NCBI, *PubChemLite for Exposomics* [dataset], Zenodo. https://zenodo.org/records/13589676
+- Schymanski, E. L., Kondić, T., Neumann, S., Thiessen, P. A., Zhang, J., & Bolton, E. E. (2021). Empowering large chemical knowledge bases for exposomics: PubChemLite meets MetFrag. *Journal of Cheminformatics, 13*, 19. https://doi.org/10.1186/s13321-021-00489-0. Data: Schymanski, E., Elapavalore, A., Kondic, T., Thiessen, P., Zhang, J., & Bolton, E. (2026). *PubChemLite for Exposomics* (Version 3.3.0) [dataset]. Zenodo. https://doi.org/10.5281/zenodo.22953038
 - Papadatos, G., Davies, M., Dedman, N., Chambers, J., Gaulton, A., Siddle, J., Koks, R., Irvine, S. A., Pettersson, J., Goncharoff, N., Hersey, A., & Overington, J. P. (2016). SureChEMBL: a large-scale, chemically annotated patent document database. *Nucleic Acids Research, 44*(D1), D1220–D1228. https://doi.org/10.1093/nar/gkv1253. Data: https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/
 - Ertl, P., Roggo, S., & Schuffenhauer, A. (2008). Natural product-likeness score and its application for prioritization of compound libraries. *Journal of Chemical Information and Modeling, 48*(1), 68–74. https://doi.org/10.1021/ci700286x (optional `--np-score-min` filter)
 - Landrum, G., et al. *RDKit: Open-source cheminformatics*. https://www.rdkit.org (BSD 3-Clause; wheel redistributed unmodified from PyPI).

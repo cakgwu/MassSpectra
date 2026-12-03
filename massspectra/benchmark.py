@@ -292,3 +292,15 @@ def benchmark_score(ctx, answers, cfg):
         ranked[mol] = list(lib.ik14[f["idx"][order]])
     truth = dict(zip(answers["molecule_id"], answers["true_ik14"]))
     return mrr_at_k(ranked, truth, cfg.top_k)
+
+
+def estimate_kaggle(res, mix):
+    """Estimated Kaggle MRR@25 from per-class benchmark MRR.
+
+    mix: "w1,w2,w3" (Config.kaggle_mix) - effective weights of classes 1-3,
+    fitted from Kaggle submissions; they absorb both the class shares and
+    any difficulty gap between local hold-outs and Enveda's hidden spectra.
+    """
+    w = [float(x) for x in str(mix).split(",")]
+    by = res.groupby("novelty_class")["reciprocal_rank"].mean()
+    return float(sum(wk * by.get(k, 0.0) for k, wk in zip((1, 2, 3), w)))
