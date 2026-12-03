@@ -248,16 +248,18 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
         ok &= meta["ingest_lib"] == ingest_lib
     if restrict_ik14 is not None:
         ok &= meta["inchikey14"].isin(restrict_ik14)
+    # Structures need >= 2 spectra so 'library' mode can leave one behind.
+    total = meta.groupby("inchikey14").size()
+    ok &= meta["inchikey14"].map(total).ge(2).to_numpy()
     if instrument and "instrument_type" in meta and (meta["instrument_type"] == instrument).any():
         with_inst = ok & (meta["instrument_type"] == instrument)
+        # With a restricted set, fall back to all instruments if too few qualify
         if restrict_ik14 is not None and meta.loc[with_inst, "inchikey14"].nunique() < n_mols:
             log(f"[validate] fewer than {n_mols} restricted structures on {instrument}; "
                 f"using all instruments")
         else:
             ok = with_inst
-    # Structures need >= 2 spectra so 'library' mode can leave one behind.
-    total = meta.groupby("inchikey14").size()
-    pool = meta.loc[ok & meta["inchikey14"].map(total).ge(2).to_numpy()]
+    pool = meta.loc[ok]
     keys = pool["inchikey14"].unique()
     rng = np.random.default_rng(seed)
     chosen = rng.choice(keys, size=min(n_mols, len(keys)), replace=False)

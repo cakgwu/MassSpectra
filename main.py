@@ -56,7 +56,7 @@ def cmd_validate(args, cfg):
     """Score held-out training structures; print diagnostics; save a JSON record."""
     d, train, _ = open_sources(args.data_dir)
     t0 = time.time()
-    ext = load_external_pool(cfg.external_pool, d)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     # 'all' (library/unseen/novel) needs an external pool; otherwise library/unseen
     mode = args.mode or ("all" if ext is not None else "both")
     res, ctxs, truth = validate(train, cfg, n_mols=args.n_mols, mode=mode,
@@ -88,7 +88,7 @@ def cmd_sweep(args, cfg):
     w_nospec, w_ppm, w_prior); anything else needs a new prepare().
     """
     d, train, _ = open_sources(args.data_dir)
-    ext = load_external_pool(cfg.external_pool, d)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     ctxs, truth = validation_contexts(train, cfg, n_mols=args.n_mols,
                                       mode="all" if ext is not None else "both",
                                       instrument=args.instrument or None, external=ext,
@@ -121,7 +121,8 @@ def cmd_predict(args, cfg):
     """Rank the test set and write submission.csv (format check only locally)."""
     d, train, test = open_sources(args.data_dir)
     test_df = test.read(test.columns)
-    sub, _ = predict(test_df, train, cfg, external=load_external_pool(cfg.external_pool, d))
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    sub, _ = predict(test_df, train, cfg, external=ext)
     out = Path(args.out)
     write_submission(sub, out)
     probs = check_submission(out, test_df["molecule_id"].unique())

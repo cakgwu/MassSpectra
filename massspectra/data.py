@@ -197,8 +197,12 @@ def find_external_pool(setting="auto", data_dir=None):
     return Path(hits[0]) if hits else None
 
 
-def load_external_pool(setting="auto", data_dir=None, log=print):
-    """Load the external pool as a DataFrame, or return None if there is none."""
+def load_external_pool(setting="auto", data_dir=None, log=print, sources=""):
+    """Load the external pool as a DataFrame, or return None if there is none.
+
+    sources: '' keeps every row; a comma list (e.g. "coconut") keeps rows whose
+    `source` field names at least one listed source.
+    """
     p = find_external_pool(setting, data_dir)
     if p is None:
         log("[external] no external_pool.parquet found - training structures only")
@@ -207,7 +211,16 @@ def load_external_pool(setting="auto", data_dir=None, log=print):
     missing = [c for c in EXTERNAL_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"{p} lacks columns {missing}")
-    log(f"[external] {len(df):,} structures from {p}")
+    if "source" not in df.columns:
+        df["source"] = "external"
+    per = df["source"].str.split("|").explode().value_counts()
+    log(f"[external] {len(df):,} structures from {p} ("
+        + ", ".join(f"{k}: {v:,}" for k, v in per.items()) + ")")
+    if sources:
+        want = {x.strip() for x in sources.split(",") if x.strip()}
+        keep = df["source"].str.split("|").map(lambda s: bool(want & set(s)))
+        df = df[keep].reset_index(drop=True)
+        log(f"[external] external_sources={sources}: {len(df):,} structures kept")
     return df
 
 

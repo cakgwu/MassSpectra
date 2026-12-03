@@ -67,6 +67,7 @@ class Config:
     # External candidate pool (V1.3)
     # ------------------------------------------------------------------
     external_pool: str = "auto"      # auto (search) | '' (off) | path to external_pool.parquet
+    external_sources: str = ""       # '' = all sources; else comma list, e.g. "coconut"
 
     # ------------------------------------------------------------------
     # I/O and reproducibility

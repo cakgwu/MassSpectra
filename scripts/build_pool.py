@@ -4,9 +4,11 @@ Run once on your PC (needs RDKit + pyarrow), then upload the parquet as a
 versioned Kaggle dataset and attach it to the notebook.
 
   python scripts/build_pool.py --input coconut_csv_lite.csv
-  python scripts/build_pool.py --input coconut.csv --smiles-col canonical_smiles --workers 8
+  python scripts/build_pool.py --input coconut_csv_lite.csv --input PubChemLite_exposomics.csv --workers 8
 
+Each --input is tagged with a source (from the file name, or --source).
 Output columns: inchikey14, normalized_smiles, molecular_formula, mass, source
+(source lists every input holding the structure, e.g. "coconut|pubchemlite").
 Per structure: largest fragment, neutralised, neutral formal charge,
 organic elements only, monoisotopic mass 100-1500 Da, deduplicated on InChIKey14.
 """
@@ -66,42 +68,73 @@ def convert(smiles):
         return None
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser()
-    p.add_argument("--input", required=True, help="CSV (or .csv.gz) with a SMILES column")
-    p.add_argument("--smiles-col", default=None)
-    p.add_argument("--source", default="coconut")
-    p.add_argument("--out", default=str(ROOT / "data" / "external_pool.parquet"))
-    p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--chunk", type=int, default=50_000)
-    p.add_argument("--limit", type=int, default=0, help="stop after N input rows (testing)")
-    a = p.parse_args(argv)
+def source_name(path):
+    """Source tag from the file name: coconut / pubchemlite / else the file stem."""
+    stem = Path(path).name.lower()
+    for tag in ("coconut", "pubchemlite"):
+        if tag in stem:
+            return tag
+    return Path(path).stem.split(".")[0]
 
+
+def read_one(path, smiles_col, pool, a, tag):
+    """Convert one CSV; return a DataFrame of kept structures tagged with `tag`."""
     # Find the SMILES column from the first rows
-    head = pd.read_csv(a.input, nrows=5)
-    col = a.smiles_col or next((c for c in SMILES_CANDIDATES if c in head.columns), None)
+    head = pd.read_csv(path, nrows=5)
+    col = smiles_col or next((c for c in SMILES_CANDIDATES if c in head.columns), None)
     if col is None:
-        sys.exit(f"no SMILES column found; columns are: {list(head.columns)} (use --smiles-col)")
-    print(f"reading {a.input}, SMILES column '{col}'")
-
+        sys.exit(f"{path}: no SMILES column found; columns are: {list(head.columns)} "
+                 f"(use --smiles-col)")
+    print(f"reading {path} as '{tag}', SMILES column '{col}'")
     # Stream the CSV in chunks; each chunk is converted in parallel worker processes
     t0, n_in, rows = time.time(), 0, []
-    with Pool(a.workers, initializer=_init) as pool:
-        for chunk in pd.read_csv(a.input, usecols=[col], chunksize=a.chunk):
-            smi = chunk[col].tolist()
-            n_in += len(smi)
-            rows.extend(r for r in pool.map(convert, smi, chunksize=500) if r)
-            print(f"  {n_in:,} read, {len(rows):,} kept ({time.time() - t0:.0f}s)")
-            if a.limit and n_in >= a.limit:
-                break
+    for chunk in pd.read_csv(path, usecols=[col], chunksize=a.chunk):
+        smi = chunk[col].tolist()
+        n_in += len(smi)
+        rows.extend(r for r in pool.map(convert, smi, chunksize=500) if r)
+        print(f"  {n_in:,} read, {len(rows):,} kept ({time.time() - t0:.0f}s)")
+        if a.limit and n_in >= a.limit:
+            break
     df = pd.DataFrame(rows, columns=["inchikey14", "normalized_smiles", "molecular_formula", "mass"])
     # Stereoisomers share an InChIKey14 -> keep one row per 2D structure
     df = df.drop_duplicates("inchikey14").reset_index(drop=True)
-    df["source"] = a.source
+    df["source"] = tag
+    print(f"  {tag}: {len(df):,} unique structures from {n_in:,} rows")
+    return df
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    p.add_argument("--input", action="append", required=True,
+                   help="CSV (or .csv.gz) with a SMILES column; repeat for several sources")
+    p.add_argument("--source", action="append", default=None,
+                   help="source tag per --input (default: from the file name)")
+    p.add_argument("--smiles-col", default=None, help="SMILES column name (default: auto)")
+    p.add_argument("--out", default=str(ROOT / "data" / "external_pool.parquet"))
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--chunk", type=int, default=50_000)
+    p.add_argument("--limit", type=int, default=0, help="stop after N rows per input (testing)")
+    a = p.parse_args(argv)
+    tags = a.source or [source_name(x) for x in a.input]
+    if len(tags) != len(a.input):
+        sys.exit("give one --source per --input, or none")
+
+    t0 = time.time()
+    with Pool(a.workers, initializer=_init) as pool:
+        frames = [read_one(path, a.smiles_col, pool, a, tag) for path, tag in zip(a.input, tags)]
+    df = pd.concat(frames, ignore_index=True)
+    # A structure found in several sources keeps the first source's row and
+    # lists every source, e.g. "coconut|pubchemlite"
+    src = df.groupby("inchikey14", sort=False)["source"].agg(lambda x: "|".join(sorted(set(x))))
+    df = df.drop_duplicates("inchikey14").reset_index(drop=True)
+    df["source"] = df["inchikey14"].map(src)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(out, index=False)
-    print(f"wrote {out} ({len(df):,} unique structures from {n_in:,} rows, {time.time() - t0:.0f}s)")
+    print(f"wrote {out} ({len(df):,} unique structures, {time.time() - t0:.0f}s)")
+    for tag in tags:
+        n_tag = df["source"].str.split("|").map(lambda s: tag in s).sum()
+        print(f"  {tag}: {n_tag:,} structures")
 
 
 if __name__ == "__main__":      # required on Windows for multiprocessing

@@ -1,4 +1,4 @@
-# MassSpectra V1.3.1
+# MassSpectra V1.3.2
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -16,7 +16,9 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.2.1 | Sweep: `w_analog` 0 → 8 on 300 molecules | 0.590 → 0.753 (local, library) |
 | V1.3 | External candidate pool (COCONUT, 466,123 structures), spectral entropy similarity, `novel` validation mode, `w_analog=8` | 0.775 (local, library) |
 | V1.3 | Sweep: `w_ent` 0 → 1 (`w_nospec=0`) | 0.764 → 0.781 (local, library) |
-| V1.3.1 | Full code comments; defaults `w_ent=1`, `w_nospec=0.1`; `--sample-from external` | pending |
+| V1.3.1 | Full code comments; defaults `w_ent=1`, `w_nospec=0.1`; `--sample-from external` | — |
+| V1.3.1 | `validate --sample-from external` (299 natural products held out) | 0.841 (local, library) / 0.387 (local, novel) |
+| V1.3.2 | Multi-source external pool (COCONUT + PubChemLite), `external_sources` filter, validation sampling fix | pending |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -50,6 +52,8 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - Entropy similarity beats cosine on library mode: 0.764 (cosine) → 0.775 (50/50) → 0.781 (entropy only).
 - COCONUT adds 440,380 structures not in training. None of the 300 default (timsTOF) validation structures are in COCONUT: the timsTOF training spectra are mostly non-natural-product compounds, unlike the hidden test set. `--sample-from external` fixes the validation sample.
 - `w_nospec=0.1` costs 0.001 on library mode and adds 0.05 on unseen mode once spectrum-less COCONUT decoys compete with the truth.
+- With natural-product hold-outs (`--sample-from external`), a structure with **no** spectra but in COCONUT is ranked top-25 in 82 % and first in 22 % of cases (novel MRR@25 0.387). The truth is retrieved but outranked by same-mass isomers, so ranking is now the limit there, not coverage.
+- Each external source adds coverage and also dilutes: more same-mass decoys per molecule. Local `novel` mode measures the dilution; only Kaggle measures the coverage gain.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 
 ## Tooling
@@ -63,7 +67,8 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `predict` | Ranked SMILES for test.parquet → `submission.csv` |
 | `check` | Submission rule check (columns, nulls, repeats, ≤ 25 guesses, all IDs present) |
 | `--set name=value` | Override any `Config` field (tolerances, bins, weights, `external_pool`) |
-| `scripts/build_pool.py` | COCONUT CSV → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14) |
+| `scripts/build_pool.py` | One or more structure CSVs (`--input` repeatable: COCONUT, PubChemLite) → `data/external_pool.parquet` (RDKit; largest fragment, neutralised, 100–1500 Da, deduplicated by InChIKey14; `source` column lists every input holding the structure) |
+| `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
 | `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode |
@@ -72,17 +77,30 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 
 - Python 3.10+ (`.venv`), PyCharm 2025.2.6.2, Windows 11
 - numpy, pandas, pyarrow, scipy; RDKit (Morgan fingerprints, `build_pool.py`, `smiles_to_ik14`)
-- Kaggle: Python 3.13, no RDKit in the image. The notebook installs the wheel from the versioned dataset `christianakenyeres/rdkit-2026-9-3-wheel`. The external pool is attached as a second versioned dataset.
+- Kaggle: Python 3.13, no RDKit in the image. The notebook installs the wheel from the versioned dataset `christianakenyeres/rdkit-2026-9-3-wheel`. The external pool (`external_pool.parquet`) is attached as a second versioned dataset.
 - CPU only for now. Kaggle notebook: internet off, GPU T4 accelerator to meet the code requirements.
+
+## Datasets
+
+Every external dataset used, with version, license and citation. Entries are added as datasets come into use.
+
+| Dataset | Version / file | Used for | License | Kaggle input |
+|---|---|---|---|---|
+| Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
+| COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Versioned dataset holding `external_pool.parquet` |
+| PubChemLite for Exposomics | Monthly CSV from Zenodo, `PubChemLite_exposomics_<date>.csv` | External candidate pool (V1.3.2, when built with `--input`) | CC BY 4.0 | Same `external_pool.parquet` dataset |
+| RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
+
+**References**
+
+- Enveda. *Enveda CASMI 2026 – Molecule ID From Mass Spectra* [Kaggle competition]. https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra
+- Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). COCONUT 2.0: a comprehensive overhaul and curation of the collection of open natural products database. *Nucleic Acids Research, 53*(D1), D634–D643. https://doi.org/10.1093/nar/gkae1063. Data: https://coconut.naturalproducts.net/download
+- Schymanski, E. L., Kondić, T., Neumann, S., Thiessen, P. A., Zhang, J., & Bolton, E. E. (2021). Empowering large chemical knowledge bases for exposomics: PubChemLite meets MetFrag. *Journal of Cheminformatics, 13*, 19. https://doi.org/10.1186/s13321-021-00489-0. Data: LCSB, University of Luxembourg & NIH/NLM/NCBI, *PubChemLite for Exposomics* [dataset], Zenodo. https://zenodo.org/records/13589676
+- Landrum, G., et al. *RDKit: Open-source cheminformatics*. https://www.rdkit.org (BSD 3-Clause; wheel redistributed unmodified from PyPI).
 
 ## Acknowledgements
 
-Data:
-
-- Enveda, CASMI 2026 competition dataset (train/test spectra, including the Enveda-180 library), via Kaggle.
-- The public spectral libraries combined into `train.parquet` (credited per spectrum in `ingest_lib`).
-- COCONUT 2.0, Collection of Open Natural Products (CC0). Chandrasekhar, V., Rajan, K., Kanakam, S. R. S., Sharma, N., Weißenborn, V., Schaub, J., & Steinbeck, C. (2025). *Nucleic Acids Research, 53*(D1), D634–D643.
-- RDKit (BSD 3-Clause), redistributed unmodified as a Kaggle wheel dataset.
+Data: see **Datasets**. The public spectral libraries combined into `train.parquet` are credited per spectrum in `ingest_lib`.
 
 Methods and ideas (no code copied):
 
