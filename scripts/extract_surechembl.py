@@ -37,8 +37,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # CPC prefixes for natural-product patents (spaces ignored when matching).
 DEFAULT_CPC = ["A61K36"]
-# Patent fields whose mentions count (names from the `fields` table).
+# Patent fields whose mentions count. The 2026 `fields` table stores short
+# codes (abst, clms, desc, image, molattachment, ttl); full names are mapped.
 DEFAULT_FIELDS = ["Claims", "Abstract", "Title"]
+FIELD_CODES = {"claims": "clms", "abstract": "abst", "title": "ttl", "description": "desc",
+               "image": "image", "mol": "molattachment", "molattachment": "molattachment"}
 
 
 # ---------------------------------------------------------------------------
@@ -133,10 +136,19 @@ def select_patents_arrow(batch, prefixes):
 
 
 def select_field_ids(fields_df, names):
-    """Field ids whose name contains any of `names` (case-insensitive)."""
-    want = [n.lower() for n in names]
+    """Field ids for `names`, given as full names (Claims) or codes (clms).
+
+    Matching is exact on the code, or a substring of a long name, so 2026's
+    short codes and the documented long names both work.
+    """
+    want = set()
+    for n in names:
+        n = n.strip().lower()
+        want.add(FIELD_CODES.get(n, n))
+        want.add(n)
     col = "field_name" if "field_name" in fields_df else "fieldname"   # 2026 files: field_name
-    hit = fields_df[col].astype(str).str.lower().map(lambda s: any(w in s for w in want))
+    vals = fields_df[col].astype(str).str.lower()
+    hit = vals.map(lambda v: v in want or any(len(w) > 4 and w in v for w in want))
     return set(fields_df.loc[hit, "id"])
 
 
@@ -210,6 +222,10 @@ def main(argv=None):
         print(f"[surechembl] field names: {sorted(fields[fcol].astype(str))}")
         field_ids = select_field_ids(fields, names)
         print(f"[surechembl] fields {names} -> ids {sorted(field_ids)}")
+        if not field_ids:
+            # Never fall back silently to every field (descriptions, images)
+            sys.exit(f"no field matched {names}; available: {sorted(fields[fcol].astype(str))}. "
+                     f"Use codes, e.g. --fields clms,abst,ttl, or --fields '' for all fields")
 
     # 3) compounds mentioned by those patents (streamed: the map table is huge)
     counts = pd.Series(dtype="int64")

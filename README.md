@@ -1,4 +1,4 @@
-# MassSpectra V1.4.4
+# MassSpectra V1.4.5
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -28,6 +28,7 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.4.3 | One pool file per source (`build_pool.py --split` → `pool_<source>.parquet`), merged at load; each Kaggle dataset keeps its own license | — |
 | V1.4.1 | Kaggle submission B: `w_analog=2`, `w_nospec=0.6` (bench400 0.419) | **0.242 Kaggle** |
 | V1.4.4 | Defaults = B; Kaggle calibration `kaggle_mix` 0.163 / 0.249 / 0 → `evaluate` and `sweep` print est. Kaggle MRR@25 | — |
+| V1.4.5 | SureChEMBL field filter fixed: 2026 files store field codes (`clms`, `abst`, `ttl`); an empty match now stops the run instead of keeping all fields | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -78,6 +79,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - Combined pool: 840,294 structures (COCONUT 466,123 + PubChemLite 446,244; 72,073 shared).
 - `bench400` (V1.4): MRR@25 0.366. Class 1 0.870, class 2 0.298, class 3 0 by design. Weakest slices: 50+ same-formula isomers (0.297) and molecules below 200 Da (0.302). Negative mode scores higher than positive (0.465 vs 0.339). The 0.366 is above every Kaggle score so far (0.154), so the class mix or the class-1 difficulty is optimistic until calibrated against Kaggle. Submission A (bench400 0.380) scored 0.223 on Kaggle: +45 % over V1.1.
 - Each external source adds coverage and also dilutes: more same-mass decoys per molecule. Local `novel` mode measures the dilution; only Kaggle measures the coverage gain.
+- SureChEMBL (2026-11-03): 248,606 of 47.1 M patents carry CPC A61K 36. The `fields` table uses short codes (`abst`, `clms`, `desc`, `image`, `molattachment`, `ttl`), not the documented names. V1.4.4 therefore fell back to all fields: 153,373 compounds → 93,361 structures, including description and image mentions.
 - Calibration from two submissions (A 0.223, B 0.242): Kaggle ≈ 0.163 × class-1 MRR + 0.249 × class-2 MRR on bench400. The rest (~59 %) behaves like class 3: unreachable from the current pools. B's stronger spectrum-less bonus wins on Kaggle because class 2 carries more weight than class 1 there.
 - Kaggle datasets attached to a submission notebook must be versioned, or submission is refused.
 - Pool sources carry different licenses (CC0, CC BY, CC BY-SA). One combined file would have to carry the strictest terms, so V1.4.3 keeps one file, and one Kaggle dataset, per source.
@@ -121,7 +123,7 @@ Every external dataset used, with version, license and citation. Entries are add
 | Enveda CASMI 2026 competition data | `train.parquet`, `test.parquet` | Library spectra, candidate structures, test queries | Competition rules | Competition data |
 | COCONUT 2.0 (Collection of Open Natural Products) | CSV Lite, `coconut_csv_lite-12-2026.csv` (738,793 rows → 466,123 structures) | External candidate pool | CC0 1.0 | Own versioned dataset holding `pool_coconut.parquet` (CC0) |
 | PubChemLite for Exposomics | v3.3.0, `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
-| SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | CC BY-SA 3.0 as for ChEMBL data: verify against the FTP release's licence file. Share-alike applies to a published pool containing it | Own versioned dataset holding `pool_surechembl.parquet` (CC BY-SA), only if used |
+| SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | No explicit data licence published for SureChEMBL (checked 2026-12-03): EMBL-EBI Terms of Use apply. Sister resource ChEMBL is CC BY-SA 3.0. Treat as CC BY-SA 3.0 if redistributed; keep the Kaggle dataset private until confirmed | Own versioned dataset holding `pool_surechembl.parquet` (private until the licence is confirmed), only if used |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**
