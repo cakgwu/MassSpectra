@@ -240,6 +240,81 @@ def test_blind_sources():
     print("blind sources ok")
 
 
+def test_multisource_ids():
+    """MultiSource keeps training IDs and offsets external IDs (V1.5)."""
+    from massspectra.data import MultiSource, primary_source
+    a = FrameSource(pd.DataFrame({"inchikey14": ["A", "B"], "x": [1, 2]}))
+    b = FrameSource(pd.DataFrame({"inchikey14": ["C"], "y": [9]}))
+    m = MultiSource([("train", a), ("lib", b)])
+    r = m.read(["spectrum_id", "inchikey14", "x", "y"])
+    assert list(r["spectrum_id"]) == [0, 1, 2]
+    assert list(m.read(["spectral_source"])["spectral_source"]) == ["train", "train", "lib"]
+    f = m.read_filtered(["inchikey14"], "spectrum_id", [2])
+    assert list(f["inchikey14"]) == ["C"] and int(f["spectrum_id"].iloc[0]) == 2
+    assert primary_source(m) is a and primary_source(a) is a
+    print("multisource ok")
+
+
+def test_spectra_parsers(tmp="/tmp/ms_parse"):
+    """MGF and MSP readers plus ion-mode / adduct normalisation (build_spectra.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import build_spectra as bs
+    d = Path(tmp); d.mkdir(exist_ok=True)
+    (d / "x.mgf").write_text("BEGIN IONS\nPEPMASS=181.0707\nIONMODE=Positive\n"
+                             "ADDUCT=[M+H]+\nSMILES=OC1=CC=CC=C1\nSPECTYPE=SINGLE_BEST_SCAN\n"
+                             "MSLEVEL=2\n55.0 10\n77.04 100\nEND IONS\n"
+                             "BEGIN IONS\nPEPMASS=1\nSPECTYPE=ALL_MSN_TO_PSEUDO_MS2\nEND IONS\n")
+    (d / "y.msp").write_text("Name: phenol\nPrecursor_type: M-H\nIon_mode: N\n"
+                             "PrecursorMZ: 93.03\nComments: \"SMILES=Oc1ccccc1\"\n"
+                             "Num Peaks: 2\n65.0 50\n93.03 100\n\n")
+    m = list(bs.read_mgf(d / "x.mgf"))
+    assert len(m) == 2 and m[0]["smiles"] == "OC1=CC=CC=C1" and m[0]["mz"] == [55.0, 77.04]
+    assert "PSEUDO" in m[1]["spectype"]
+    r = list(bs.read_msp(d / "y.msp"))[0]
+    assert r["smiles"] == "Oc1ccccc1" and r["int"] == [50.0, 100.0]
+    mode = bs.ion_mode(r)
+    assert mode == "negative" and bs.adduct(r, mode) == "[M-H]-"
+    assert bs.ion_mode(m[0]) == "positive" and bs.precursor(m[0]) == 181.0707
+    print("spectra parsers ok")
+
+
+def test_external_spectra():
+    """Structures absent from training but in an external library become findable.
+
+    Hold out 40 structures: their spectra are split between an external
+    library and the queries. With the library loaded, the held-out
+    structures have spectra to match, so MRR@25 must rise clearly.
+    """
+    from massspectra.data import MultiSource
+    from massspectra.metric import mrr_at_k
+    from massspectra.pipeline import prepare, rank
+    df = synth(seed=3).drop(columns=["spectrum_id"])
+    keys = df["inchikey14"].unique()
+    held = set(np.random.default_rng(1).choice(keys, 40, replace=False))
+    train = FrameSource(df[~df["inchikey14"].isin(held)].reset_index(drop=True))
+    h = df[df["inchikey14"].isin(held)].copy()
+    h["_r"] = h.groupby("inchikey14").cumcount()
+    q = h[h["_r"] == 0].drop(columns="_r").reset_index(drop=True)      # one query each
+    lib = h[h["_r"] > 0].drop(columns="_r").reset_index(drop=True)     # the rest -> library
+    q["molecule_id"] = "m_" + q["inchikey14"]
+    truth = dict(zip(q["molecule_id"], q["inchikey14"]))
+    # Pool holds the held-out structures (as COCONUT would): class 2 without the library
+    s = h.drop_duplicates("inchikey14")
+    pool = pd.DataFrame({"inchikey14": s["inchikey14"], "normalized_smiles": s["normalized_smiles"],
+                         "molecular_formula": s["molecular_formula"],
+                         "mass": s["molecular_formula"].map(formula_mass)})
+    cfg = Config(); cfg.w_nospec = 0.0
+    quiet = lambda *a: None
+    base = mrr_at_k(rank(prepare(q, train, cfg, external=pool, log=quiet), cfg)[1], truth)
+    multi = MultiSource([("train", train), ("lib", FrameSource(lib))])
+    ctx = prepare(q, multi, cfg, external=pool, log=quiet)
+    with_lib = mrr_at_k(rank(ctx, cfg)[1], truth)
+    b, w = base["mrr@25"], with_lib["mrr@25"]
+    print(f"external spectra: MRR@25 {b:.3f} -> {w:.3f}")
+    assert w > b + 0.15, (b, w)
+    assert ctx["lib"].n_spectra[ctx["lib"].key_index.get_indexer(sorted(held))].min() > 0
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -250,3 +325,6 @@ if __name__ == "__main__":
     test_split_pools()
     print('split pools OK')
     test_blind_sources()
+    test_multisource_ids()
+    test_spectra_parsers()
+    test_external_spectra()

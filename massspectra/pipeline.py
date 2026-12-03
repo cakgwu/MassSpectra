@@ -19,7 +19,7 @@ import pandas as pd
 
 from .analog import AnalogIndex, is_positive
 from .chem import TEST_ADDUCTS, neutral_mass
-from .data import SPECTRUM_COLUMNS, TEST_COLUMNS
+from .data import SPECTRUM_COLUMNS, TEST_COLUMNS, primary_source
 from .fingerprints import fingerprints, resolve_method, tanimoto
 from .library import Library
 from .metric import mrr_at_k
@@ -271,6 +271,7 @@ def make_validation(train_source, n_mols=300, seed=42, instrument="timsTOF",
     Returns (query_df, truth, query_spectrum_ids, all_spectrum_ids_of_chosen, chosen_ik14,
     truth_smiles).
     """
+    train_source = primary_source(train_source)        # queries: training spectra only
     cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ingest_lib"]
     meta = train_source.read(cols)
     ok = meta["adduct"].isin(TEST_ADDUCTS)

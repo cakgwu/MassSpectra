@@ -37,7 +37,7 @@ import pandas as pd
 from . import VERSION
 from .analog import AnalogIndex, is_positive
 from .chem import TEST_ADDUCTS, formula_mass
-from .data import PROJECT_ROOT, TEST_COLUMNS
+from .data import PROJECT_ROOT, TEST_COLUMNS, primary_source
 from .library import Library
 from .metric import mrr_at_k
 from .pipeline import prepare, score
@@ -78,6 +78,7 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
     Without an external pool, class 2 cannot be findable, so all
     non-class-1 molecules become class 3 and a warning is logged.
     """
+    train_source = primary_source(train_source)        # molecules: training spectra only
     rng = np.random.default_rng(seed)
     mix = np.asarray(mix, float) / np.sum(mix)
 

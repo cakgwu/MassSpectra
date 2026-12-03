@@ -45,8 +45,14 @@ class Library:
         drop_ik14: training structures removed from the pool. They come back only if
                    the external pool also holds them ('novel' validation mode).
         """
-        meta = train_source.read(STRUCTURE_COLUMNS)
-        log(f"[library] {len(meta):,} training spectra")
+        meta = train_source.read(STRUCTURE_COLUMNS + ["spectral_source"])
+        if "spectral_source" in meta:                  # V1.5: train + external spectra
+            is_ext = (meta["spectral_source"] != "train").to_numpy()
+            log(f"[library] {int((~is_ext).sum()):,} training spectra + "
+                f"{int(is_ext.sum()):,} external spectra")
+        else:
+            is_ext = np.zeros(len(meta), bool)
+            log(f"[library] {len(meta):,} training spectra")
 
         # Mark which spectra may count (validation removes held-out spectra).
         if exclude_spectrum_ids is not None and len(exclude_spectrum_ids):
@@ -54,6 +60,7 @@ class Library:
         else:
             excl = pd.Series(False, index=meta.index)
         meta["_usable"] = ~excl.to_numpy()
+        meta["_ext_usable"] = meta["_usable"] & is_ext
 
         # Collapse spectra to one row per structure.
         g = meta.groupby("inchikey14", sort=False)
@@ -61,6 +68,7 @@ class Library:
             "normalized_smiles": g["normalized_smiles"].first(),
             "molecular_formula": g["molecular_formula"].first(),
             "n_spectra": g["_usable"].sum().astype(int),
+            "_n_ext": g["_ext_usable"].sum().astype(int),
         }).reset_index()
 
         # Monoisotopic mass per unique formula (far fewer formulas than structures).
@@ -73,10 +81,18 @@ class Library:
         log(f"[library] {len(s):,} unique structures (InChIKey14); {bad:,} skipped (formula)")
 
         # 'novel' validation: hide held-out training structures completely.
+        # A held-out structure that also has external library spectra stays,
+        # counting only those spectra: on Kaggle such a compound would be
+        # found through the external library (V1.5).
         if drop_ik14:
             before = len(s)
-            s = s[~s["inchikey14"].isin(set(drop_ik14))]
-            log(f"[library] dropped {before - len(s):,} held-out training structures")
+            dropped = s["inchikey14"].isin(set(drop_ik14))
+            back = dropped & (s["_n_ext"] > 0)
+            s.loc[back, "n_spectra"] = s.loc[back, "_n_ext"]
+            s = s[~dropped | back]
+            log(f"[library] dropped {before - len(s):,} held-out training structures"
+                + (f"; {int(back.sum()):,} kept through external spectra" if back.any() else ""))
+        s = s.drop(columns=["_n_ext"])
 
         # Append external structures not already present (training rows win).
         if external is not None and len(external):

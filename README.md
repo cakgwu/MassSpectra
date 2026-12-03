@@ -1,4 +1,4 @@
-# MassSpectra V1.4.6
+# MassSpectra V1.5.0
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -22,7 +22,8 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.3.3 | Per-molecule results tables: validation (guess, correct?, true compound) and predictions (top-5 guesses) | — |
 | V1.4 | Fixed local benchmarks: `make-testset`, `evaluate` (per class and per slice), `sweep --testset`; NP Classifier pathway carried into the pool | — |
 | V1.4 | `bench400` (400 molecules, classes 25/50/25, seed 42; COCONUT + PubChemLite pool) | 0.366 (local benchmark): class 1 0.870, class 2 0.298, class 3 0 |
-| V1.4.1 | `scripts/extract_surechembl.py`: natural-product slice of SureChEMBL (patents by CPC code, mentions in claims, abstract or title) as an optional third pool source | — |
+| V1.4.1 | `scripts/build_spectra.py` | MGF/MSP spectral libraries (`--input` file or folder, repeatable) → `data/spectra_<source>.parquet` in the training layout. Keeps MS2 spectra with precursor m/z, a parseable adduct, ion mode, ≥ 3 peaks and an RDKit-standardised structure (same rules as `build_pool.py`); intensities rescaled to base peak 1; MSnLib pseudo-MS2 dropped (`--keep-pseudo`). `--data-dir` reports structures without training spectra; `--new-only` keeps just those; `--test-adducts-only` |
+| `scripts/extract_surechembl.py`: natural-product slice of SureChEMBL (patents by CPC code, mentions in claims, abstract or title) as an optional third pool source | — |
 | V1.4.1 | Kaggle submission A: COCONUT + PubChemLite pool, `w_analog=4`, `w_nospec=0.2`, `w_ent=1` (bench400 0.380) | **0.223 Kaggle** |
 | V1.4.2 | SureChEMBL extractor fitted to the 2026-11-03 files: `fields.field_name`, list-typed `cpc` matched inside Arrow | — |
 | V1.4.3 | One pool file per source (`build_pool.py --split` → `pool_<source>.parquet`), merged at load; each Kaggle dataset keeps its own license | — |
@@ -32,6 +33,9 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.4.5 | Filtered SureChEMBL slice (claims, abstract, title) → 26,846 structures (93,361 with all fields) | — |
 | V1.4.6 | Mcule Natural Products tested as a fourth pool source (`mcule` tag); `evaluate` notes pool sources that supply no benchmark answer | — |
 | V1.4.6 | bench400 with COCONUT + PubChemLite + Mcule (not submitted) | 0.4191 (local): class 1 0.870, class 2 0.4032, est. Kaggle 0.2422 (baseline 0.4034 / 0.2418) |
+| V1.4.6 | Kaggle submission with Mcule added to the pool (run under investigation: the drop is larger than Mcule alone can explain) | 0.204 Kaggle |
+| V1.4.7 | MSnLib (CC BY 4.0) added to Datasets as the planned first external **spectral** library (NIH natural products + MCE bioactives, MS2 MGF); loader planned for V1.5 | — |
+| V1.5.0 | External **spectral** libraries: `scripts/build_spectra.py` (MGF/MSP → `data/spectra_<source>.parquet`), chained after `train.parquet` at load time (`MultiSource`). Their spectra feed direct matching and the analog index; queries and benchmark molecules still come from training only. Synthetic test: held-out structures 0.112 → 0.728 with their library spectra loaded | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -39,7 +43,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 
 1. **Neutral mass.** Each spectrum's neutral mass M comes from `precursor_mz` and the adduct, using exact monoisotopic masses and no RDKit. Each molecule takes the median over its spectra.
 2. **Candidates.** One pool entry per training InChIKey14 (275,810 structures), with mass from `molecular_formula`. An optional **external pool** (one file per source, `pool_<source>.parquet`, built by `scripts/build_pool.py --split` and merged at load time) adds structures with no spectra. The pool keeps structures within 30 ppm, at most 500, nearest first. If fewer than 25 are found, the nearest masses outside the window fill the list.
-3. **Library.** Only the candidates' spectra are read from `train.parquet`, in batches, with at most 64 per structure.
+3. **Library.** Only the candidates' spectra are read from `train.parquet`, in batches, with at most 64 per structure. Optional **external spectral libraries** (V1.5; one file per source, `spectra_<source>.parquet`, built by `scripts/build_spectra.py`) are read as if appended to `train.parquet`. A structure with external spectra only becomes a candidate with spectra, so a compound missing from training but measured in, e.g., MSnLib moves from class 2 to class 1. In benchmarks a held-out structure stays matchable through its external spectra, never through its training spectra.
 4. **Direct similarity.** (a) Cosine: binned (0.01 Da), sqrt-weighted, L2-normalised; fragment plus neutral-loss (precursor − fragment); the query side also fills the neighbouring bin. (b) Weighted spectral entropy similarity (0.02 Da bins, L1-normalised). Both compare within the same polarity only. Direct = (1 − `w_ent`) · cosine + `w_ent` · entropy (default `w_ent=1`: entropy only), each aggregated as 0.6 · max + 0.4 · mean of the best match per query spectrum.
 5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
 6. **Ranking.** Direct + `w_analog` · analog + small bonuses for low ppm error and many library spectra + `w_nospec` for candidates with no library spectra.
@@ -109,9 +113,11 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `scripts/extract_surechembl.py` | SureChEMBL bulk Parquet → `data/surechembl_np.csv`: patents whose CPC codes start with `--cpc` (default A61K36), compounds they mention in `--fields` (default Claims, Abstract, Title), seen in at least `--min-patents`; optional RDKit NP-likeness filter `--np-score-min`. Streams the tables in batches |
 | `--set external_pool=PATH` | Pool files to use: `auto` (default: `pool_*.parquet` and/or `external_pool.parquet` in `data/`, or every one under `/kaggle/input`), `''` for none, or a file, folder or comma list |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
+| `--set external_spectra=PATH` | Spectral libraries to chain after training: `auto` (default: `spectra_*.parquet` in `data/`, or every one under `/kaggle/input`), `''` for none, or a file, folder or comma list |
+| `--set spectra_sources=msnlib` | Use only the listed spectral libraries (comma list of tags; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
-| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring |
+| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring, split pools, blind sources, MultiSource IDs, MGF/MSP parsing, external-spectra gain |
 
 ## Environment
 
@@ -131,6 +137,7 @@ Every external dataset used, with version, license and citation. Entries are add
 | PubChemLite for Exposomics | v3.3.0, `PubChemLite_exposomics_20260925.csv` (469,602 rows → 446,244 structures; 374,171 not in COCONUT) | External candidate pool (from V1.3.2) | CC BY 4.0 | Own versioned dataset holding `pool_pubchemlite.parquet` (CC BY 4.0) |
 | SureChEMBL (patent chemistry, EMBL-EBI) | Bulk data release `2026-11-03` (Parquet); **filtered slice only**: compounds mentioned in A61K 36 patents (claims, abstract, title) → `surechembl_np.csv` | Optional external-pool source (from V1.4.1), tagged `surechembl` | No explicit data licence published for SureChEMBL (checked 2026-12-03): EMBL-EBI Terms of Use apply. Sister resource ChEMBL is CC BY-SA 3.0. Treat as CC BY-SA 3.0 if redistributed; keep the Kaggle dataset private until confirmed | Own versioned dataset holding `pool_surechembl.parquet` (private until the licence is confirmed), only if used |
 | Mcule Natural Products Library | Release 260925, `mcule_natural_products_library_260925.csv` (→ 22,628 structures; 3,032 not in COCONUT or PubChemLite). Derivative and natural-like libraries **not** used | Tested as an optional external-pool source (V1.4.6), tagged `mcule`; **not used** in submissions | Mcule Terms of Service (free download; no open data licence stated). Check redistribution terms before publishing | Own versioned dataset holding `pool_mcule.parquet` (private until terms are checked), only if used |
+| MSnLib Mass spectral libraries (IOCB Prague) | Zenodo record 13911806 (v5, or newest version); MS2 MGF only: `20241003_nihnp_{pos,neg}_ms2.mgf` (NIH NPAC natural products, 3,988 compounds) and `20241003_mcebio_{pos,neg}_ms2.mgf` (MCE bioactives, 10,315 compounds). Synthetic sets (enamdisc, enammol, otavapep, mcescaf) and `_msn` files not used | External reference spectra (from V1.5), tagged `msnlib`: `build_spectra.py --input data/msnlib --source msnlib`. Class 2 → class 1 for covered compounds, if MSnLib is not already in `train.parquet` (`ingest_lib`) | CC BY 4.0 | Own versioned dataset holding `spectra_msnlib.parquet` (public allowed with attribution) |
 | RDKit | 2026.9.3 wheel, `cp313` manylinux x86_64 (Kaggle); 2026.3.3 locally | Fingerprints, pool building | BSD 3-Clause | `christianakenyeres/rdkit-2026-9-3-wheel` |
 
 **References**
@@ -141,6 +148,7 @@ Every external dataset used, with version, license and citation. Entries are add
 - Papadatos, G., Davies, M., Dedman, N., Chambers, J., Gaulton, A., Siddle, J., Koks, R., Irvine, S. A., Pettersson, J., Goncharoff, N., Hersey, A., & Overington, J. P. (2016). SureChEMBL: a large-scale, chemically annotated patent document database. *Nucleic Acids Research, 44*(D1), D1220–D1228. https://doi.org/10.1093/nar/gkv1253. Data: https://ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/bulk_data/
 - Kiss, R., Sándor, M., & Szalai, F. A. (2012). http://Mcule.com: a public web service for drug discovery. *Journal of Cheminformatics, 4*(Suppl 1), P17. https://doi.org/10.1186/1758-2946-4-S1-P17. Data: https://mcule.com/database/
 - Ertl, P., Roggo, S., & Schuffenhauer, A. (2008). Natural product-likeness score and its application for prioritization of compound libraries. *Journal of Chemical Information and Modeling, 48*(1), 68–74. https://doi.org/10.1021/ci700286x (optional `--np-score-min` filter)
+- Brungs, C., Schmid, R., Heuckeroth, S., et al. (2025). MSnLib: efficient generation of open multi-stage fragmentation mass spectral libraries. *Nature Methods, 22*, 2028–2031. https://doi.org/10.1038/s41592-025-02813-0. Data: Brungs, C., Schmid, R., & Pluskal, T. *MSnLib Mass spectral libraries (.mgf and .json)* [dataset]. Zenodo. https://doi.org/10.5281/zenodo.13911806
 - Landrum, G., et al. *RDKit: Open-source cheminformatics*. https://www.rdkit.org (BSD 3-Clause; wheel redistributed unmodified from PyPI).
 
 ## Acknowledgements

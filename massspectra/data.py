@@ -12,6 +12,11 @@ Interface: ``columns``, ``num_rows``, ``read(columns)``,
 
 train.parquet has no ``spectrum_id`` column. Both sources then supply the
 0-based row number as ``spectrum_id``; file order is fixed, so it is stable.
+
+MultiSource (V1.5) chains train.parquet with external spectral libraries
+(spectra_<source>.parquet, built by scripts/build_spectra.py). Training rows
+keep their IDs; each later file's IDs are offset past the previous files, and
+every row carries ``spectral_source`` ("train", "msnlib", ...).
 """
 
 import glob
@@ -280,6 +285,134 @@ def load_external_pool(setting="auto", data_dir=None, log=print, sources=""):
         df = df[keep].reset_index(drop=True)
         log(f"[external] external_sources={sources}: {len(df):,} structures kept")
     return df
+
+
+class MultiSource:
+    """Several sources read as one: training first, then external spectra.
+
+    Global spectrum_id = file offset + row number within the file, so training
+    IDs (offset 0) are unchanged and saved test sets stay valid. ``primary`` is
+    the training source: queries and benchmark molecules are sampled from it
+    only, never from external spectra.
+    """
+
+    def __init__(self, parts):
+        self.parts = list(parts)                       # [(tag, source), ...], training first
+        self.primary = self.parts[0][1]
+        self.offsets, off = [], 0
+        for _, src in self.parts:
+            self.offsets.append(off)
+            off += src.num_rows
+
+    @property
+    def columns(self):
+        cols = []
+        for _, src in self.parts:
+            cols.extend(c for c in src.columns if c not in cols)
+        return cols + ["spectral_source"]
+
+    @property
+    def num_rows(self):
+        return sum(src.num_rows for _, src in self.parts)
+
+    def _fix(self, df, cols, tag, off):
+        """Offset IDs, tag the source, and add columns this file lacks."""
+        df = df.copy()
+        if "spectrum_id" in df:
+            df["spectrum_id"] = df["spectrum_id"].astype(np.int64) + off
+        for c in cols:
+            if c == "spectral_source":
+                df[c] = tag
+            elif c not in df:
+                df[c] = None
+        return df[cols]
+
+    def read(self, columns):
+        cols = [c for c in dict.fromkeys(columns) if c in self.columns]
+        frames = [self._fix(src.read(cols), cols, tag, off)
+                  for (tag, src), off in zip(self.parts, self.offsets)]
+        return pd.concat(frames, ignore_index=True)
+
+    def iter_frames(self, columns, batch_size=250_000):
+        cols = [c for c in dict.fromkeys(columns) if c in self.columns]
+        for (tag, src), off in zip(self.parts, self.offsets):
+            for df in src.iter_frames(cols, batch_size):
+                yield self._fix(df, cols, tag, off)
+
+    def read_filtered(self, columns, key, values, batch_size=250_000):
+        cols = [c for c in dict.fromkeys(list(columns) + [key]) if c in self.columns]
+        frames = []
+        for (tag, src), off in zip(self.parts, self.offsets):
+            vals = values
+            if key == "spectrum_id":                   # global IDs -> this file's row numbers
+                vals = [int(v) - off for v in values if off <= int(v) < off + src.num_rows]
+                if not vals:
+                    continue
+            elif key == "spectral_source":
+                continue
+            frames.append(self._fix(src.read_filtered(cols, key, vals, batch_size), cols, tag, off))
+        if not frames:
+            return pd.DataFrame(columns=cols)
+        return pd.concat(frames, ignore_index=True)
+
+
+def primary_source(source):
+    """The training-only part of a source (queries are sampled from it)."""
+    return getattr(source, "primary", source)
+
+
+# External spectral libraries (V1.5): one file per source, spectra_<source>.parquet.
+SPECTRA_PATTERN = "spectra_*.parquet"
+
+
+def find_external_spectra(setting="auto", data_dir=None):
+    """Return the spectral-library files to load (empty list = none).
+
+    setting: 'auto' uses the first of <data_dir>, <project>/data, <project>
+    holding spectra_*.parquet, else every such file under /kaggle/input;
+    '' disables; otherwise a file, a folder, or a comma list of them.
+    """
+    if not setting:
+        return []
+    if setting != "auto":
+        files = []
+        for part in [x.strip() for x in setting.split(",") if x.strip()]:
+            p = Path(part)
+            if not p.exists():
+                raise FileNotFoundError(f"external spectra not found: {p}")
+            files.extend(sorted(p.glob(SPECTRA_PATTERN)) if p.is_dir() else [p])
+        return files
+    for folder in [data_dir, PROJECT_ROOT / "data", PROJECT_ROOT]:
+        if folder and Path(folder).is_dir():
+            files = sorted(Path(folder).glob(SPECTRA_PATTERN))
+            if files:
+                return files
+    return [Path(h) for h in sorted(glob.glob(f"/kaggle/input/**/{SPECTRA_PATTERN}",
+                                              recursive=True))]
+
+
+def add_external_spectra(train, setting="auto", data_dir=None, sources="", log=print,
+                         opener=None):
+    """Return `train` chained with external spectral libraries (or `train` if none).
+
+    sources: '' loads every file found; else a comma list of source tags
+    (file name spectra_<tag>.parquet), e.g. "msnlib".
+    """
+    files = find_external_spectra(setting, data_dir)
+    want = {x.strip() for x in sources.split(",") if x.strip()} if sources else None
+    parts = [("train", train)]
+    for f in files:
+        tag = Path(f).stem.replace("spectra_", "", 1) or "external"
+        if want is not None and tag not in want:
+            continue
+        src = (opener or ParquetSource)(f)
+        log(f"[spectra] {src.num_rows:,} external spectra ({tag}) from {f}")
+        parts.append((tag, src))
+    if len(parts) == 1:
+        if files:
+            log(f"[spectra] external_spectra_sources={sources}: no file kept")
+        return train
+    return MultiSource(parts)
 
 
 def open_sources(data_dir=None):

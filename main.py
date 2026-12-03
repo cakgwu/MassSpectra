@@ -27,7 +27,7 @@ from massspectra import VERSION, PROJECT
 from massspectra.benchmark import (blind_sources, benchmark_results, estimate_kaggle, evaluate_context,
                                    make_testset, slice_report)
 from massspectra.config import Config
-from massspectra.data import load_external_pool, open_sources
+from massspectra.data import add_external_spectra, load_external_pool, open_sources
 from massspectra.diagnostics import diagnose, predictions_table, results_table, summarize
 from massspectra.metric import mrr_at_k
 from massspectra.pipeline import prepare, rank, validate, validation_contexts
@@ -59,6 +59,7 @@ def cmd_inspect(args, cfg):
 def cmd_validate(args, cfg):
     """Score held-out training structures; print diagnostics; save a JSON record."""
     d, train, _ = open_sources(args.data_dir)
+    train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     t0 = time.time()
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     # 'all' (library/unseen/novel) needs an external pool; otherwise library/unseen
@@ -97,6 +98,7 @@ def cmd_sweep(args, cfg):
     w_nospec, w_ppm, w_prior); anything else needs a new prepare().
     """
     d, train, _ = open_sources(args.data_dir)
+    train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     bench = None
     if args.testset:                                   # sweep on a fixed benchmark
@@ -151,6 +153,7 @@ def cmd_make_testset(args, cfg):
 def cmd_evaluate(args, cfg):
     """Score a saved test set; print per-class and per-slice MRR@25; save CSVs."""
     d, train, _ = open_sources(args.data_dir)
+    train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     t0 = time.time()
     ctx, truth, answers, meta = evaluate_context(train, cfg, args.testset, external=ext)
@@ -185,6 +188,7 @@ def cmd_evaluate(args, cfg):
 def cmd_predict(args, cfg):
     """Rank the test set and write submission.csv (format check only locally)."""
     d, train, test = open_sources(args.data_dir)
+    train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     test_df = test.read(test.columns)
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     ctx = prepare(test_df, train, cfg, external=ext)
