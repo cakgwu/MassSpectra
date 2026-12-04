@@ -221,12 +221,12 @@ def test_split_pools():
     b.to_pickle(d / "pool_pubchemlite.parquet")
     D._read_pool = pd.read_pickle
     log = lambda *x: None
-    m = D.load_external_pool(str(d), log=log)
+    m = D.load_external_pool(str(d), log=log, priors='')
     assert len(m) == 4 and m.set_index("inchikey14")["source"]["BBB"] == "coconut|pubchemlite"
     assert m.set_index("inchikey14")["np_pathway"]["AAA"] == "Terpenoids"
-    assert len(D.load_external_pool(str(d), log=log, sources="pubchemlite")) == 2
-    assert len(D.load_external_pool(str(d / "pool_coconut.parquet"), log=log)) == 3
-    assert D.load_external_pool("", log=log) is None
+    assert len(D.load_external_pool(str(d), log=log, priors='', sources="pubchemlite")) == 2
+    assert len(D.load_external_pool(str(d / "pool_coconut.parquet"), log=log, priors='')) == 3
+    assert D.load_external_pool("", log=log, priors='') is None
 
 
 def test_blind_sources():
@@ -459,6 +459,46 @@ def test_benchmark_ingest_lib():
     print("benchmark ingest_lib ok")
 
 
+def test_priors():
+    """n_db counts every loaded source; literature counts join; w_db reorders isomers (V1.7)."""
+    import tempfile
+    from pathlib import Path
+    import massspectra.data as D
+    from massspectra.library import Library
+    from massspectra.pipeline import score
+    d = Path(tempfile.mkdtemp())
+    mk = lambda keys, src: pd.DataFrame({"inchikey14": keys, "normalized_smiles": ["C"] * len(keys),
+                                          "molecular_formula": ["C10H10O4"] * len(keys),
+                                          "mass": [194.0579] * len(keys), "source": src})
+    mk(["AAA", "BBB", "CCC"], "coconut").to_pickle(d / "pool_coconut.parquet")
+    mk(["BBB"], "chebi").to_pickle(d / "pool_chebi.parquet")
+    pri = d / "pri"; pri.mkdir()
+    pd.DataFrame({"inchikey14": ["CCC", "CCC", "BBB"], "pubmed": [3, 40, 1],
+                  "patents": [0, 5, 2]}).to_pickle(pri / "prior_pubchemlite.parquet")
+    D._read_pool = pd.read_pickle
+    log = lambda *x: None
+    ext = D.load_external_pool(str(d), log=log, sources="coconut", priors=str(pri))
+    e = ext.set_index("inchikey14")
+    assert len(ext) == 3 and e["n_db"]["BBB"] == 2 and e["n_db"]["AAA"] == 1   # chebi = evidence only
+    assert e["pubmed"]["CCC"] == 40 and e["pubmed"]["AAA"] == 0                # max over duplicates
+    train = FrameSource(pd.DataFrame({
+        "inchikey14": ["TTT"], "normalized_smiles": ["CC"], "molecular_formula": ["C2H6"],
+        "spectrum_id": [0], "ms2_mzs": [[10.0]], "ms2_normalized_intensities": [[1.0]]}))
+    lib = Library.build(train, external=ext, log=log)
+    idx = lib.key_index.get_indexer(["AAA", "BBB", "CCC"])
+    f = {"idx": idx, "ppm": np.zeros(3), "direct_cos": np.zeros(3), "direct_ent": np.zeros(3),
+         "has_spec": np.zeros(3, bool), "analog": np.zeros(3)}
+    cfg = Config()
+    ctx = {"lib": lib, "max_n": 1}
+    base = score(f, ctx, cfg)
+    assert np.allclose(base, base[0])                     # identical without priors
+    cfg.w_db = 0.5
+    assert np.argmax(score(f, ctx, cfg)) == 1             # BBB: in two databases
+    cfg.w_db, cfg.w_pubmed = 0.0, 0.5
+    assert np.argmax(score(f, ctx, cfg)) == 2             # CCC: most PubMed references
+    print("priors ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -477,3 +517,4 @@ if __name__ == "__main__":
     test_prepare_with_enum()
     test_rdkit_cut_zip()
     test_benchmark_ingest_lib()
+    test_priors()

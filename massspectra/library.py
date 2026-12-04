@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .chem import formula_mass
-from .data import STRUCTURE_COLUMNS
+from .data import PRIOR_COLUMNS, STRUCTURE_COLUMNS
 
 
 class Library:
@@ -33,6 +33,10 @@ class Library:
                             else np.zeros(len(s), bool))
         self.key_index = pd.Index(self.ik14)               # InChIKey14 -> position lookups
         self.is_enum = np.zeros(len(s), bool)              # recombined products (V1.6)
+        # Notability priors (V1.7): databases holding the structure, literature counts
+        for c in PRIOR_COLUMNS:
+            setattr(self, c, s[c].to_numpy(float) if c in s else np.zeros(len(s)))
+        self.max_db = float(self.n_db.max()) if len(s) else 0.0
 
     def appended(self, products):
         """New Library = this one + spectrum-less products appended at the end (V1.6).
@@ -50,6 +54,9 @@ class Library:
         new.n_spectra = np.r_[self.n_spectra, np.zeros(len(p), self.n_spectra.dtype)]
         new.is_external = np.r_[self.is_external, np.ones(len(p), bool)]
         new.is_enum = np.r_[self.is_enum, np.ones(len(p), bool)]
+        for c in PRIOR_COLUMNS:
+            setattr(new, c, np.r_[getattr(self, c), np.zeros(len(p))])
+        new.max_db = self.max_db
         new.key_index = pd.Index(new.ik14)
         return new
 
@@ -121,6 +128,11 @@ class Library:
             ext = ext.assign(n_spectra=0, is_external=True)
             s = pd.concat([s, ext], ignore_index=True)
             log(f"[library] + {len(ext):,} external structures -> {len(s):,} candidates")
+            # Priors for every row, training structures included (V1.7)
+            e = external.drop_duplicates("inchikey14").set_index("inchikey14")
+            for c in PRIOR_COLUMNS:
+                if c in e:
+                    s[c] = s["inchikey14"].map(e[c]).fillna(0).astype(float)
         return cls(s)
 
     def candidates(self, mass, cfg):

@@ -239,7 +239,27 @@ def score(f, ctx, cfg):
             + cfg.w_ppm * np.exp(-(f["ppm"] / cfg.ppm_tol) ** 2)             # mass accuracy
             + cfg.w_prior * np.log1p(lib.n_spectra[f["idx"]]) / np.log1p(ctx["max_n"])  # popularity
             + cfg.w_nospec * (~f["has_spec"])                                # spectrum-less bonus
-            + _enum_terms(f, cfg))                                           # V1.6 products
+            + _enum_terms(f, cfg)                                            # V1.6 products
+            + _prior_terms(f, lib, cfg))                                     # V1.7 notability
+
+
+def _prior_terms(f, lib, cfg):
+    """Notability bonus: databases holding the candidate, literature counts.
+
+    n_db is scaled by the most databases any structure is in; PubMed and patent
+    counts as log(1 + count) scaled to the molecule's best candidate.
+    """
+    idx = f["idx"]
+    t = np.zeros(len(idx))
+    if cfg.w_db and getattr(lib, "max_db", 0):
+        t += cfg.w_db * lib.n_db[idx] / lib.max_db
+    for w, arr in ((cfg.w_pubmed, getattr(lib, "pubmed", None)),
+                   (cfg.w_patent, getattr(lib, "patents", None))):
+        if w and arr is not None and len(idx):
+            r = np.log1p(arr[idx])
+            if r.max() > 0:
+                t += w * r / r.max()
+    return t
 
 
 def _enum_terms(f, cfg):

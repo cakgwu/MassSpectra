@@ -63,7 +63,8 @@ def cmd_validate(args, cfg):
     d, train, _ = open_sources(args.data_dir)
     train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     t0 = time.time()
-    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources,
+                             priors=cfg.priors)
     # 'all' (library/unseen/novel) needs an external pool; otherwise library/unseen
     mode = args.mode or ("all" if ext is not None else "both")
     res, ctxs, truth = validate(train, cfg, n_mols=args.n_mols, mode=mode,
@@ -101,7 +102,8 @@ def cmd_sweep(args, cfg):
     """
     d, train, _ = open_sources(args.data_dir)
     train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
-    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources,
+                             priors=cfg.priors)
     bench = None
     if args.testset:                                   # sweep on a fixed benchmark
         ctx, truth, answers, _ = evaluate_context(train, cfg, args.testset, external=ext)
@@ -146,7 +148,8 @@ def cmd_sweep(args, cfg):
 def cmd_make_testset(args, cfg):
     """Build testsets/<name>/ from known training compounds (see benchmark.py)."""
     d, train, test = open_sources(args.data_dir)
-    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources,
+                             priors=cfg.priors)
     mix = [float(x) for x in args.mix.split(",")]
     make_testset(train, test, cfg, args.name, n_mols=args.n_mols, mix=mix, external=ext,
                  seed=args.seed, instrument=args.instrument or None,
@@ -170,7 +173,8 @@ def cmd_evaluate(args, cfg):
     """Score a saved test set; print per-class and per-slice MRR@25; save CSVs."""
     d, train, _ = open_sources(args.data_dir)
     train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
-    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources,
+                             priors=cfg.priors)
     t0 = time.time()
     ctx, truth, answers, meta = evaluate_context(train, cfg, args.testset, external=ext)
     res = benchmark_results(ctx, answers, cfg)
@@ -206,7 +210,8 @@ def cmd_predict(args, cfg):
     d, train, test = open_sources(args.data_dir)
     train = add_external_spectra(train, cfg.external_spectra, d, cfg.spectra_sources)   # V1.5
     test_df = test.read(test.columns)
-    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
+    ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources,
+                             priors=cfg.priors)
     ctx = prepare(test_df, train, cfg, external=ext)
     sub, _ = rank(ctx, cfg)
     out = Path(args.out)

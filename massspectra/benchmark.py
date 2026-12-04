@@ -256,7 +256,7 @@ def evaluate_context(train_source, cfg, name, external=None, root=TESTSETS_DIR, 
 
 
 SLICE_COLUMNS = ["novelty_class", "np_pathway", "isomer_bin", "polarity", "mass_bin",
-                 "spectra_bin", "truth_source", "truth_found_as"]
+                 "spectra_bin", "truth_source", "truth_found_as", "truth_n_db"]
 
 
 def benchmark_results(ctx, answers, cfg):
@@ -282,9 +282,11 @@ def benchmark_results(ctx, answers, cfg):
         # Where the true structure sits among the candidates, if anywhere (V1.6)
         at = np.flatnonzero(lib.ik14[f["idx"]] == a["true_ik14"])
         found = _source(lib, f["idx"][at[0]]) if len(at) else "not a candidate"
+        n_db = int(lib.n_db[f["idx"][at[0]]]) if len(at) and hasattr(lib, "n_db") else -1
         r.update(guess_smiles=lib.smiles[g], guess_ik14=lib.ik14[g],
                  guess_score=round(float(s[order[0]]), 4),
                  guess_source=_source(lib, g), truth_found_as=found,
+                 truth_n_db=str(n_db) if n_db >= 0 else "n/a",
                  true_rank=rank, reciprocal_rank=1.0 / rank if rank else 0.0,
                  correct=rank == 1, n_candidates=len(f["idx"]), n_isomers=n_iso,
                  isomer_bin="1-9" if n_iso < 10 else ("10-49" if n_iso < 50 else "50+"))

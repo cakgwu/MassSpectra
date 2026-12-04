@@ -69,6 +69,14 @@ class Config:
     external_pool: str = "auto"      # auto (finds pool_*.parquet / external_pool.parquet) | '' (off)
                                      # | file, folder or comma list of them
     external_sources: str = ""       # '' = all sources; else comma list, e.g. "coconut"
+    # V1.7 notability priors: pool databases holding a candidate (all loaded pool
+    # files count, also those left out by external_sources) and PubChemLite
+    # literature counts from prior_*.parquet (scripts/build_priors.py)
+    priors: str = "auto"             # auto (finds prior_*.parquet) | '' (off) | file/folder list
+    w_db: float = 0.0                # bonus x (databases holding it / most databases)
+    w_pubmed: float = 0.0            # bonus x log(1 + PubMed count), scaled per molecule
+    w_patent: float = 0.0            # bonus x log(1 + patent count), scaled per molecule
+
     # V1.6 building-block recombination (combine.py): products of the analog
     # neighbours' building blocks become extra spectrum-less candidates
     use_enum: bool = False           # off by default until tuned on an enveda-180 benchmark

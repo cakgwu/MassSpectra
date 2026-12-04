@@ -251,11 +251,56 @@ def merge_pools(frames):
     return out
 
 
-def load_external_pool(setting="auto", data_dir=None, log=print, sources=""):
+# Notability priors (V1.7): per-structure counts used as ranking evidence.
+PRIOR_COLUMNS = ["n_db", "pubmed", "patents"]
+PRIOR_PATTERN = "prior_*.parquet"
+
+
+def find_priors(setting="auto", data_dir=None):
+    """Prior files (prior_*.parquet, scripts/build_priors.py) to load; [] = none."""
+    if not setting:
+        return []
+    if setting != "auto":
+        files = []
+        for part in [x.strip() for x in setting.split(",") if x.strip()]:
+            q = Path(part)
+            if not q.exists():
+                raise FileNotFoundError(f"prior file not found: {q}")
+            files.extend(sorted(q.glob(PRIOR_PATTERN)) if q.is_dir() else [q])
+        return files
+    for folder in [data_dir, PROJECT_ROOT / "data", PROJECT_ROOT]:
+        if folder and Path(folder).is_dir():
+            files = sorted(Path(folder).glob(PRIOR_PATTERN))
+            if files:
+                return files
+    return [Path(h) for h in sorted(glob.glob(f"/kaggle/input/**/{PRIOR_PATTERN}",
+                                              recursive=True))]
+
+
+def load_priors(setting="auto", data_dir=None, log=print):
+    """Literature counts per InChIKey14 (max over files and duplicate keys), or None."""
+    files = find_priors(setting, data_dir)
+    if not files:
+        return None
+    frames = []
+    for f in files:
+        d = _read_pool(f)
+        frames.append(d[[c for c in ["inchikey14", "pubmed", "patents"] if c in d]])
+        log(f"[priors] {len(d):,} structures from {f}")
+    return pd.concat(frames, ignore_index=True).groupby("inchikey14").max().reset_index()
+
+
+def load_external_pool(setting="auto", data_dir=None, log=print, sources="", priors="auto"):
     """Load and merge every external pool file; None if there are none.
 
     sources: '' keeps every row; a comma list (e.g. "coconut") keeps rows whose
     `source` field names at least one listed source.
+
+    V1.7 adds prior columns to every row: `n_db`, the number of pool sources
+    holding the structure - counted over ALL loaded files, before the
+    `sources` filter, so a source left out of the candidates still counts as
+    evidence - and `pubmed` / `patents` from prior_*.parquet files (`priors`
+    setting as for pools; '' disables).
     """
     files = find_external_pools(setting, data_dir)
     if not files:
@@ -279,6 +324,13 @@ def load_external_pool(setting="auto", data_dir=None, log=print, sources=""):
     per = df["source"].str.split("|").explode().value_counts()
     log(f"[external] merged: {len(df):,} unique structures ("
         + ", ".join(f"{k}: {v:,}" for k, v in per.items()) + ")")
+    df["n_db"] = df["source"].str.split("|").map(len).astype(float)
+    pri = load_priors(priors, data_dir, log=log)
+    if pri is not None:
+        df = df.merge(pri, on="inchikey14", how="left")
+        log(f"[priors] literature counts for {int(df['pubmed'].notna().sum()):,} pool structures")
+    for c in ("pubmed", "patents"):
+        df[c] = df[c].fillna(0).astype(float) if c in df else 0.0
     if sources:
         want = {x.strip() for x in sources.split(",") if x.strip()}
         keep = df["source"].str.split("|").map(lambda s: bool(want & set(s)))
