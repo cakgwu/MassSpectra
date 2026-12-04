@@ -426,6 +426,39 @@ def test_rdkit_cut_zip():
     print("rdkit cut/zip ok")
 
 
+def test_benchmark_ingest_lib():
+    """make_testset --ingest-lib: queries from one library; class 2 hides every library's spectra."""
+    import json
+    import tempfile
+    import massspectra.benchmark as B
+    df = synth(seed=7).drop(columns=["spectrum_id"])
+    keys = sorted(df["inchikey14"].unique())
+    np_keys = set(keys[:60])
+    # Structures of the "np" library also keep some spectra in another library
+    df["ingest_lib"] = "other"
+    first = df.groupby("inchikey14").cumcount() < 2
+    df.loc[df["inchikey14"].isin(np_keys) & first, "ingest_lib"] = "np"
+    src = FrameSource(df)
+    test = df.iloc[:200].copy()
+    test["molecule_id"] = "t" + (test.index // 3).astype(str)
+    B._write_table = lambda d, p: d.to_pickle(p)
+    B._read_table = pd.read_pickle
+    root = tempfile.mkdtemp()
+    B.make_testset(src, FrameSource(test), Config(), "np", n_mols=40, mix=(0.25, 0.75, 0),
+                   external=synth_external(df), out_root=root, ingest_lib="np", log=lambda *a: None)
+    q = B._read_table(Path(root) / "np" / "test.parquet")
+    ans = pd.read_csv(Path(root) / "np" / "answers.csv")
+    hidden = json.loads((Path(root) / "np" / "hidden.json").read_text())
+    assert set(ans["true_ik14"]) <= np_keys and len(ans) == 40
+    assert ans["novelty_class"].value_counts().to_dict() == {2: 30, 1: 10}
+    # every spectrum of a class-2 structure is hidden, the 'other' library's too
+    meta = src.read(["spectrum_id", "inchikey14"])
+    c2 = set(ans.loc[ans["novelty_class"] == 2, "true_ik14"])
+    assert set(meta.loc[meta["inchikey14"].isin(c2), "spectrum_id"]) <= set(hidden["exclude_spectrum_ids"])
+    assert len(q) > 0
+    print("benchmark ingest_lib ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -443,3 +476,4 @@ if __name__ == "__main__":
     test_add_enumerated()
     test_prepare_with_enum()
     test_rdkit_cut_zip()
+    test_benchmark_ingest_lib()

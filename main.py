@@ -8,7 +8,7 @@
   python main.py check submission.csv         # rule check before upload
   python main.py make-testset --name bench400  # fixed Kaggle-shaped benchmark (V1.4)
   python main.py evaluate --testset bench400   # score it: overall, per class, per slice
-  python main.py make-testset --name env400 --ingest-lib enveda-180 --mix 0.25,0.75,0
+  python main.py make-testset --name np200 --ingest-lib enveda-np-examples --n-mols 200 --mix 0.25,0.75,0
   python main.py fragments                     # building blocks of enveda-180 (V1.6)
 
 Global options (before the command):

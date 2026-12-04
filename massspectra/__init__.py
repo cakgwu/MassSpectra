@@ -17,6 +17,6 @@ benchmark    fixed Kaggle-shaped test sets from known compounds (V1.4)
 combine      building-block recombination candidates (V1.6)
 """
 
-VERSION = "1.6.1"     # also used for the README title and release zip name
+VERSION = "1.6.2"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"

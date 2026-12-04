@@ -79,9 +79,9 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
     Without an external pool, class 2 cannot be findable, so all
     non-class-1 molecules become class 3 and a warning is logged.
 
-    ingest_lib (V1.6): draw molecules from one training library only (e.g.
-    "enveda-180", whose chemistry matches the Kaggle test set) instead of
-    from structures in the external pool. Class 2 then means "structure
+    ingest_lib (V1.6): draw molecules and their query spectra from one
+    training library (e.g. "enveda-np-examples", Enveda's natural-product
+    examples) instead of from structures in the external pool. Class 2 then means "structure
     hidden from training": findable only through the pool or through
     building-block recombination (combine.py), never through its own spectra.
     """
@@ -101,13 +101,13 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
     total = meta.groupby("inchikey14").size()                          # all spectra per structure
     ok = meta["adduct"].isin(TEST_ADDUCTS).to_numpy().copy()
     if ingest_lib:
-        # One library's structures (all of its spectra must come from it, so a
-        # structure shared with another library is not a clean hold-out)
-        g = meta.groupby("inchikey14")["ingest_lib"]
-        n_lib, first = g.nunique(), g.first()
-        only = set(n_lib.index[(n_lib == 1).to_numpy() & (first == ingest_lib).to_numpy()])
-        ok &= meta["inchikey14"].isin(only).to_numpy()
-        log(f"[testset] library '{ingest_lib}': {len(only):,} structures")
+        # Query spectra come from this library only. A structure may also have
+        # spectra in other libraries: those stay in the library for class 1 and
+        # are hidden with the rest for class 2/3 (all spectra of the structure).
+        in_lib = (meta["ingest_lib"].astype(str) == ingest_lib).to_numpy()
+        ok &= in_lib
+        log(f"[testset] library '{ingest_lib}': "
+            f"{meta.loc[in_lib, 'inchikey14'].nunique():,} structures, {int(in_lib.sum()):,} spectra")
         pool_keys = None
     else:
         pool_keys = set(external["inchikey14"]) if external is not None else None

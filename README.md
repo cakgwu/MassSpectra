@@ -1,4 +1,4 @@
-# MassSpectra V1.6.1
+# MassSpectra V1.6.2
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -41,6 +41,7 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.5.0 | `validate --ingest-lib enveda-np-examples` (100 of Enveda's 250 natural-product examples, all pools) | 0.818 (library) / 0.388 (unseen) |
 | V1.6.0 | `make-testset --ingest-lib` (benchmarks from one training library); building-block recombination candidates (`combine.py`, `fragments` command, `use_enum`, **off by default**); `truth_found_as` benchmark slice; README table fix | — |
 | V1.6.1 | Tests run on Windows (temporary folder from `tempfile`, not `/tmp`) | — |
+| V1.6.2 | `make-testset --ingest-lib`: structures need spectra in that library, not only there (the natural-product examples also have GNPS / MassBank / RIKEN spectra, which are hidden with the rest for class 2) | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -125,7 +126,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `scripts/build_spectra.py` | MGF/MSP spectral libraries (`--input` file or folder, repeatable) → `data/spectra_<source>.parquet` in the training layout. Keeps MS2 spectra with precursor m/z, a parseable adduct, ion mode, ≥ 3 peaks and an RDKit-standardised structure (same rules as `build_pool.py`); intensities rescaled to base peak 1; MSnLib pseudo-MS2 dropped (`--keep-pseudo`). `--data-dir` reports structures without training spectra; `--new-only` keeps just those; `--test-adducts-only` |
 | `scripts/extract_surechembl.py` | SureChEMBL bulk Parquet → `data/surechembl_np.csv`: patents whose CPC codes start with `--cpc` (default A61K36), compounds they mention in `--fields` (default Claims, Abstract, Title), seen in at least `--min-patents`; optional RDKit NP-likeness filter `--np-score-min`. Streams the tables in batches |
 | `--set external_pool=PATH` | Pool files to use: `auto` (default: `pool_*.parquet` and/or `external_pool.parquet` in `data/`, or every one under `/kaggle/input`), `''` for none, or a file, folder or comma list |
-| `make-testset --ingest-lib enveda-180` | Benchmark molecules from one training library only (structures whose every spectrum comes from it); class 2 = structure hidden, findable only through the pool or recombination (V1.6) |
+| `make-testset --ingest-lib enveda-np-examples` | Benchmark molecules and query spectra from one training library (V1.6.2); class 2 hides every spectrum of the structure, from all libraries, so it is findable only through the pool (or recombination) |
 | `fragments` | Build or load the building-block table for `enum_libs` and print the most used blocks (V1.6) |
 | `--set use_enum=true` | Add recombination candidates (`enum_neighbors`, `enum_max`, `w_enum`, `w_enum_prior`, `enum_workers`) |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
@@ -133,7 +134,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `--set spectra_sources=msnlib` | Use only the listed spectral libraries (comma list of tags; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
-| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring, split pools, blind sources, MultiSource IDs, MGF/MSP parsing, external-spectra gain, building-block proposals and leak control, recombination in `prepare`, RDKit cut/zip round trip (skipped without RDKit) |
+| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring, split pools, blind sources, MultiSource IDs, MGF/MSP parsing, external-spectra gain, building-block proposals and leak control, recombination in `prepare`, RDKit cut/zip round trip (skipped without RDKit), single-library benchmarks |
 
 ## Environment
 
