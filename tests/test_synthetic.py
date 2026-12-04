@@ -255,11 +255,12 @@ def test_multisource_ids():
     print("multisource ok")
 
 
-def test_spectra_parsers(tmp="/tmp/ms_parse"):
+def test_spectra_parsers(tmp=None):
     """MGF and MSP readers plus ion-mode / adduct normalisation (build_spectra.py)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
     import build_spectra as bs
-    d = Path(tmp); d.mkdir(exist_ok=True)
+    import tempfile
+    d = Path(tmp or tempfile.mkdtemp(prefix="ms_parse_")); d.mkdir(exist_ok=True)
     (d / "x.mgf").write_text("BEGIN IONS\nPEPMASS=181.0707\nIONMODE=Positive\n"
                              "ADDUCT=[M+H]+\nSMILES=OC1=CC=CC=C1\nSPECTYPE=SINGLE_BEST_SCAN\n"
                              "MSLEVEL=2\n55.0 10\n77.04 100\nEND IONS\n"

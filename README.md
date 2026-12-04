@@ -1,4 +1,4 @@
-# MassSpectra V1.6.0
+# MassSpectra V1.6.1
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -40,6 +40,7 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.5.0 | MSnLib built as `spectra_msnlib.parquet` (96,330 spectra, 10,268 structures): only 13 structures lack training spectra, so it is not used | — |
 | V1.5.0 | `validate --ingest-lib enveda-np-examples` (100 of Enveda's 250 natural-product examples, all pools) | 0.818 (library) / 0.388 (unseen) |
 | V1.6.0 | `make-testset --ingest-lib` (benchmarks from one training library); building-block recombination candidates (`combine.py`, `fragments` command, `use_enum`, **off by default**); `truth_found_as` benchmark slice; README table fix | — |
+| V1.6.1 | Tests run on Windows (temporary folder from `tempfile`, not `/tmp`) | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
