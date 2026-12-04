@@ -8,6 +8,8 @@
   python main.py check submission.csv         # rule check before upload
   python main.py make-testset --name bench400  # fixed Kaggle-shaped benchmark (V1.4)
   python main.py evaluate --testset bench400   # score it: overall, per class, per slice
+  python main.py make-testset --name env400 --ingest-lib enveda-180 --mix 0.25,0.75,0
+  python main.py fragments                     # building blocks of enveda-180 (V1.6)
 
 Global options (before the command):
   --data-dir PATH     folder with train.parquet / test.parquet
@@ -147,7 +149,21 @@ def cmd_make_testset(args, cfg):
     ext = load_external_pool(cfg.external_pool, d, sources=cfg.external_sources)
     mix = [float(x) for x in args.mix.split(",")]
     make_testset(train, test, cfg, args.name, n_mols=args.n_mols, mix=mix, external=ext,
-                 seed=args.seed, instrument=args.instrument or None)
+                 seed=args.seed, instrument=args.instrument or None,
+                 ingest_lib=args.ingest_lib or None)
+
+
+def cmd_fragments(args, cfg):
+    """Build (or load) the building-block table for cfg.enum_libs and summarise it (V1.6)."""
+    from massspectra.combine import load_fragment_table
+    d, train, _ = open_sources(args.data_dir)
+    t = load_fragment_table(train, cfg, d)
+    if t is None:
+        return 1
+    print(t["kind"].value_counts().to_string())
+    for side in ("acyl", "amine"):
+        top = t.groupby(side)["inchikey14"].nunique().sort_values(ascending=False).head(8)
+        print(f"most used {side} blocks:\n{top.to_string()}")
 
 
 def cmd_evaluate(args, cfg):
@@ -250,6 +266,10 @@ def main(argv=None):
     mt.add_argument("--mix", default="0.25,0.5,0.25", help="shares of classes 1,2,3")
     mt.add_argument("--seed", type=int, default=42)
     mt.add_argument("--instrument", default="timsTOF", help="preferred instrument ('' = none)")
+    mt.add_argument("--ingest-lib", default="",
+                    help="draw molecules from one training library, e.g. enveda-180 (V1.6)")
+
+    sub.add_parser("fragments", help="build/summarise the building-block table (V1.6)")
 
     ev = sub.add_parser("evaluate")
     ev.add_argument("--testset", required=True)
@@ -265,7 +285,8 @@ def main(argv=None):
     print(f"{PROJECT} V{VERSION}")
     commands = {"inspect": cmd_inspect, "validate": cmd_validate, "sweep": cmd_sweep,
                 "predict": cmd_predict, "check": cmd_check,
-                "make-testset": cmd_make_testset, "evaluate": cmd_evaluate}
+                "make-testset": cmd_make_testset, "evaluate": cmd_evaluate,
+                "fragments": cmd_fragments}
     return commands[args.cmd](args, cfg) or 0
 
 

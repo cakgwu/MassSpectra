@@ -23,7 +23,7 @@ from massspectra import VERSION  # noqa: E402
 
 # Package modules embedded in the notebook (import order does not matter).
 MODULES = ["__init__", "config", "chem", "data", "spectra", "library", "fingerprints",
-           "analog", "metric", "submission", "pipeline", "diagnostics"]
+           "analog", "metric", "submission", "pipeline", "diagnostics", "combine"]
 
 
 def code(src):
@@ -69,6 +69,8 @@ RUN_CELL = (
     "from massspectra.diagnostics import predictions_table\n"
     "from massspectra.submission import write_submission, check_submission\n\n"
     "cfg = Config()          # defaults from local sweeps; override e.g. cfg.w_analog = 5\n"
+    "# V1.6: cfg.use_enum = True adds building-block recombination candidates (builds the\n"
+    "# fragment table in the run, or uses an attached fragments_enveda-180.parquet)\n"
     "data_dir, train, test = open_sources()\n"
     "print('data:', data_dir)\n"
     "# attach datasets with spectra_<source>.parquet (e.g. MSnLib); cfg.external_spectra = '' disables\n"

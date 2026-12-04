@@ -69,6 +69,15 @@ class Config:
     external_pool: str = "auto"      # auto (finds pool_*.parquet / external_pool.parquet) | '' (off)
                                      # | file, folder or comma list of them
     external_sources: str = ""       # '' = all sources; else comma list, e.g. "coconut"
+    # V1.6 building-block recombination (combine.py): products of the analog
+    # neighbours' building blocks become extra spectrum-less candidates
+    use_enum: bool = False           # off by default until tuned on an enveda-180 benchmark
+    enum_libs: str = "enveda-180"    # training libraries whose structures give building blocks
+    enum_neighbors: int = 10         # neighbours per molecule whose cuts are recombined
+    enum_max: int = 150              # new products per molecule (heaviest pairs first)
+    enum_workers: int = 0            # processes for the fragment table (0 = all cores)
+    w_enum: float = 0.0              # bonus for every recombined product
+    w_enum_prior: float = 0.0        # bonus x pair weight (neighbour match x block popularity)
     # V1.5 external spectral libraries (spectra_<source>.parquet, scripts/build_spectra.py)
     external_spectra: str = "auto"   # auto (finds spectra_*.parquet) | '' (off) | file/folder list
     spectra_sources: str = ""        # '' = all; else comma list of tags, e.g. "msnlib"

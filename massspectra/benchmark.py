@@ -38,6 +38,7 @@ from . import VERSION
 from .analog import AnalogIndex, is_positive
 from .chem import TEST_ADDUCTS, formula_mass
 from .data import PROJECT_ROOT, TEST_COLUMNS, primary_source
+from .diagnostics import _source
 from .library import Library
 from .metric import mrr_at_k
 from .pipeline import prepare, score
@@ -71,12 +72,18 @@ def _spectra_bin(n):
 
 def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.5, 0.25),
                  external=None, seed=42, instrument="timsTOF", out_root=TESTSETS_DIR,
-                 log=print):
+                 ingest_lib=None, log=print):
     """Create testsets/<name>/ and return its folder.
 
     mix: shares of novelty classes 1, 2, 3 (normalised to sum to 1).
     Without an external pool, class 2 cannot be findable, so all
     non-class-1 molecules become class 3 and a warning is logged.
+
+    ingest_lib (V1.6): draw molecules from one training library only (e.g.
+    "enveda-180", whose chemistry matches the Kaggle test set) instead of
+    from structures in the external pool. Class 2 then means "structure
+    hidden from training": findable only through the pool or through
+    building-block recombination (combine.py), never through its own spectra.
     """
     train_source = primary_source(train_source)        # molecules: training spectra only
     rng = np.random.default_rng(seed)
@@ -88,11 +95,22 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
     test_share = tmeta["adduct"].value_counts(normalize=True)
 
     # --- training spectra eligible as queries ---
-    cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ionization_mode"]
+    cols = ["spectrum_id", "inchikey14", "adduct", "instrument_type", "ionization_mode",
+            "ingest_lib"]
     meta = train_source.read(cols)
     total = meta.groupby("inchikey14").size()                          # all spectra per structure
     ok = meta["adduct"].isin(TEST_ADDUCTS).to_numpy().copy()
-    pool_keys = set(external["inchikey14"]) if external is not None else None
+    if ingest_lib:
+        # One library's structures (all of its spectra must come from it, so a
+        # structure shared with another library is not a clean hold-out)
+        g = meta.groupby("inchikey14")["ingest_lib"]
+        n_lib, first = g.nunique(), g.first()
+        only = set(n_lib.index[(n_lib == 1).to_numpy() & (first == ingest_lib).to_numpy()])
+        ok &= meta["inchikey14"].isin(only).to_numpy()
+        log(f"[testset] library '{ingest_lib}': {len(only):,} structures")
+        pool_keys = None
+    else:
+        pool_keys = set(external["inchikey14"]) if external is not None else None
     if pool_keys is not None:
         ok &= meta["inchikey14"].isin(pool_keys).to_numpy()            # natural-product-like
     elig = meta.loc[ok]
@@ -103,7 +121,7 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
     keys_c1 = keys_all[total.reindex(keys_all).to_numpy() >= 2]
     n_class = np.floor(mix * n_mols).astype(int)
     n_class[0] += n_mols - n_class.sum()                               # rounding remainder
-    if external is None and n_class[1]:
+    if external is None and not ingest_lib and n_class[1]:
         log("[testset] no external pool: class-2 molecules cannot be findable; "
             "counting them as class 3")
         n_class[2] += n_class[1]
@@ -193,7 +211,7 @@ def make_testset(train_source, test_source, cfg, name, n_mols=400, mix=(0.25, 0.
         "name": name, "version": VERSION, "created": time.strftime("%Y-%m-%d %H:%M"),
         "n_mols": int(n_mols), "mix": [float(x) for x in mix], "seed": seed,
         "instrument_preference": instrument, "n_spectra": int(len(q)),
-        "external_pool": external is not None,
+        "external_pool": external is not None, "ingest_lib": ingest_lib,
         "classes": {str(c): int(n) for c, n in zip((1, 2, 3), n_class)},
     }, indent=2))
     log(f"[testset] wrote {out} ({len(q)} spectra, {len(answers)} molecules)")
@@ -238,7 +256,7 @@ def evaluate_context(train_source, cfg, name, external=None, root=TESTSETS_DIR, 
 
 
 SLICE_COLUMNS = ["novelty_class", "np_pathway", "isomer_bin", "polarity", "mass_bin",
-                 "spectra_bin", "truth_source"]
+                 "spectra_bin", "truth_source", "truth_found_as"]
 
 
 def benchmark_results(ctx, answers, cfg):
@@ -261,9 +279,12 @@ def benchmark_results(ctx, answers, cfg):
         rank = int(hit[0]) + 1 if len(hit) else 0
         g = f["idx"][order[0]]
         n_iso = int((f["ppm"] < 1.0).sum())                     # same-formula competitors
+        # Where the true structure sits among the candidates, if anywhere (V1.6)
+        at = np.flatnonzero(lib.ik14[f["idx"]] == a["true_ik14"])
+        found = _source(lib, f["idx"][at[0]]) if len(at) else "not a candidate"
         r.update(guess_smiles=lib.smiles[g], guess_ik14=lib.ik14[g],
                  guess_score=round(float(s[order[0]]), 4),
-                 guess_source="external" if lib.is_external[g] else "training",
+                 guess_source=_source(lib, g), truth_found_as=found,
                  true_rank=rank, reciprocal_rank=1.0 / rank if rank else 0.0,
                  correct=rank == 1, n_candidates=len(f["idx"]), n_isomers=n_iso,
                  isomer_bin="1-9" if n_iso < 10 else ("10-49" if n_iso < 50 else "50+"))

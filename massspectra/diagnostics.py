@@ -68,7 +68,9 @@ def summarize(d, k=25):
 
 
 def _source(lib, pos):
-    """'training' (has spectra in train.parquet) or 'external' (pool only)."""
+    """'training' (has spectra), 'external' (pool only) or 'enumerated' (V1.6 product)."""
+    if getattr(lib, "is_enum", None) is not None and lib.is_enum[pos]:
+        return "enumerated"
     return "external" if lib.is_external[pos] else "training"
 
 

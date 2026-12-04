@@ -32,6 +32,26 @@ class Library:
         self.is_external = (s["is_external"].to_numpy() if "is_external" in s
                             else np.zeros(len(s), bool))
         self.key_index = pd.Index(self.ik14)               # InChIKey14 -> position lookups
+        self.is_enum = np.zeros(len(s), bool)              # recombined products (V1.6)
+
+    def appended(self, products):
+        """New Library = this one + spectrum-less products appended at the end (V1.6).
+
+        Existing positions are unchanged, so per-molecule candidate indices stay
+        valid. The appended rows are not mass-sorted: use the result for scoring
+        only, never for candidates().
+        """
+        p = products.assign(n_spectra=0, is_external=True)
+        new = object.__new__(Library)
+        new.structures = pd.concat([self.structures, p], ignore_index=True)
+        new.masses = np.r_[self.masses, p["mass"].to_numpy(float)]
+        new.ik14 = np.r_[self.ik14, p["inchikey14"].to_numpy()]
+        new.smiles = np.r_[self.smiles, p["normalized_smiles"].to_numpy()]
+        new.n_spectra = np.r_[self.n_spectra, np.zeros(len(p), self.n_spectra.dtype)]
+        new.is_external = np.r_[self.is_external, np.ones(len(p), bool)]
+        new.is_enum = np.r_[self.is_enum, np.ones(len(p), bool)]
+        new.key_index = pd.Index(new.ik14)
+        return new
 
     @classmethod
     def build(cls, train_source, exclude_spectrum_ids=None, external=None, drop_ik14=None,

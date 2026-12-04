@@ -1,0 +1,60 @@
+[{"stream_name":"stderr","time":11.996030335,"data":"0.00s - Debugger warning: It seems that frozen modules are being used, which may\n"}
+,{"stream_name":"stderr","time":11.996095756,"data":"0.00s - make the debugger miss breakpoints. Please pass -Xfrozen_modules=off\n"}
+,{"stream_name":"stderr","time":11.996102915,"data":"0.00s - to python to disable frozen modules.\n"}
+,{"stream_name":"stderr","time":11.996106848,"data":"0.00s - Note: Debugging will proceed. Set PYDEVD_DISABLE_FILE_VALIDATION=1 to disable this validation.\n"}
+,{"stream_name":"stderr","time":12.703132666,"data":"0.00s - Debugger warning: It seems that frozen modules are being used, which may\n"}
+,{"stream_name":"stderr","time":12.703176483,"data":"0.00s - make the debugger miss breakpoints. Please pass -Xfrozen_modules=off\n"}
+,{"stream_name":"stderr","time":12.703183494,"data":"0.00s - to python to disable frozen modules.\n"}
+,{"stream_name":"stderr","time":12.703188315,"data":"0.00s - Note: Debugging will proceed. Set PYDEVD_DISABLE_FILE_VALIDATION=1 to disable this validation.\n"}
+,{"stream_name":"stdout","time":14.266913818,"data":"3.13.16 (main, Oct  1 2026, 15:40:24) [GCC 13.3.0]\n"}
+,{"stream_name":"stdout","time":17.196246757,"data":"rdkit installed from /kaggle/input/datasets/christianakenyeres/rdkit-2026-9-3-wheel/rdkit-2026.9.3-cp313-cp313-manylinux_2_28_x86_64.whl 2026.09.3\n"}
+,{"stream_name":"stdout","time":17.220015099,"data":"Writing massspectra/__init__.py\n"}
+,{"stream_name":"stdout","time":17.234191438,"data":"Writing massspectra/config.py\n"}
+,{"stream_name":"stdout","time":17.247692738,"data":"Writing massspectra/chem.py\n"}
+,{"stream_name":"stdout","time":17.266532609,"data":"Writing massspectra/data.py\n"}
+,{"stream_name":"stdout","time":17.281035622,"data":"Writing massspectra/spectra.py\n"}
+,{"stream_name":"stdout","time":17.295004732,"data":"Writing massspectra/library.py\n"}
+,{"stream_name":"stdout","time":17.396386349,"data":"Writing massspectra/fingerprints.py\n"}
+,{"stream_name":"stdout","time":17.412165158,"data":"Writing massspectra/analog.py\n"}
+,{"stream_name":"stdout","time":17.424980313,"data":"Writing massspectra/metric.py\n"}
+,{"stream_name":"stdout","time":17.437341565,"data":"Writing massspectra/submission.py\n"}
+,{"stream_name":"stdout","time":17.456427101,"data":"Writing massspectra/pipeline.py\n"}
+,{"stream_name":"stdout","time":17.470830403,"data":"Writing massspectra/diagnostics.py\n"}
+,{"stream_name":"stdout","time":19.910743167,"data":"data: /kaggle/input/competitions/enveda-CASMI26-molecule-id-mass-spectra\n"}
+,{"stream_name":"stdout","time":20.779785757,"data":"[external] 119,081 structures from /kaggle/input/datasets/christianakenyeres/chebi-chemical-entities-of-biological-interest/pool_chebi.parquet\n"}
+,{"stream_name":"stdout","time":21.567711049,"data":"[external] 466,123 structures from /kaggle/input/datasets/christianakenyeres/coconut-external-pool/pool_coconut.parquet\n"}
+,{"stream_name":"stdout","time":21.567756421,"data":"[external] 22,628 structures from /kaggle/input/datasets/christianakenyeres/massbank-natural-products-library/pool_mcule.parquet\n"}
+,{"stream_name":"stdout","time":22.255075247,"data":"[external] 446,244 structures from /kaggle/input/datasets/christianakenyeres/pubchemlite-for-exposomics/pool_pubchemlite.parquet\n"}
+,{"stream_name":"stdout","time":22.25512814,"data":"[external] 93,361 structures from /kaggle/input/datasets/christianakenyeres/surechembl-2026-11-03/pool_surechembl.parquet\n"}
+,{"stream_name":"stdout","time":26.716502855999998,"data":"[external] merged: 933,500 unique structures (coconut: 466,123, pubchemlite: 446,244, chebi: 119,081, surechembl: 93,361, mcule: 22,628)\n"}
+,{"stream_name":"stdout","time":28.014454354,"data":"[external] external_sources=coconut,pubchemlite: 840,294 structures kept\n"}
+,{"stream_name":"stdout","time":28.799482196,"data":"[library] 2,539,608 training spectra\n"}
+,{"stream_name":"stdout","time":29.877128503,"data":"[library] 275,810 unique structures (InChIKey14); 0 skipped (formula)\n"}
+,{"stream_name":"stdout","time":30.68493678,"data":"[library] + 804,198 external structures -\u003e 1,080,008 candidates\n"}
+,{"stream_name":"stdout","time":31.219115685,"data":"[predict] 400 molecules, candidates/molecule median 313, 60,336 structures need spectra\n"}
+,{"stream_name":"stdout","time":65.431439935,"data":"[predict] 444,767 library spectra loaded (37s)\n"}
+,{"stream_name":"stdout","time":105.39069102,"data":"[predict] direct channel done (77s)\n"}
+,{"stream_name":"stdout","time":113.923894709,"data":"[index] 250,000 rows read, 108,514 indexed (9s)\n"}
+,{"stream_name":"stdout","time":121.782819579,"data":"[index] 500,000 rows read, 214,990 indexed (16s)\n"}
+,{"stream_name":"stdout","time":129.470513493,"data":"[index] 750,000 rows read, 321,767 indexed (24s)\n"}
+,{"stream_name":"stdout","time":137.431651335,"data":"[index] 1,000,000 rows read, 428,708 indexed (32s)\n"}
+,{"stream_name":"stdout","time":144.90605471,"data":"[index] 1,250,000 rows read, 530,184 indexed (40s)\n"}
+,{"stream_name":"stdout","time":149.85680041,"data":"[index] 1,500,000 rows read, 589,363 indexed (44s)\n"}
+,{"stream_name":"stdout","time":152.979514887,"data":"[index] 1,750,000 rows read, 624,241 indexed (48s)\n"}
+,{"stream_name":"stdout","time":155.977172637,"data":"[index] 2,000,000 rows read, 670,762 indexed (51s)\n"}
+,{"stream_name":"stdout","time":158.066272227,"data":"[index] 2,250,000 rows read, 698,506 indexed (53s)\n"}
+,{"stream_name":"stdout","time":159.325420251,"data":"[index] 2,500,000 rows read, 706,008 indexed (54s)\n"}
+,{"stream_name":"stdout","time":160.389852154,"data":"[index] 2,539,608 rows read, 718,264 indexed (55s)\n"}
+,{"stream_name":"stdout","time":160.872751915,"data":"[index] 718,264 spectra, 25,320,014 peaks (55s)\n"}
+,{"stream_name":"stdout","time":232.36162354,"data":"[analog] fingerprints: 104,840 structures, method=rdkit (204s)\n"}
+,{"stream_name":"stdout","time":232.933849552,"data":"[predict] features done in 205s\n"}
+,{"stream_name":"stdout","time":233.292756565,"data":"submission OK\n"}
+,{"stream_name":"stderr","time":236.363027246,"data":"/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n"}
+,{"stream_name":"stderr","time":236.363057539,"data":"  cells[i][c] = re.sub('\\\\\\\\\\|', '|', cell)\n"}
+,{"stream_name":"stderr","time":236.551696635,"data":"/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\\_'\n"}
+,{"stream_name":"stderr","time":236.551729505,"data":"  text = re.sub(r'_', '\\_', text) # Escape underscores in display text\n"}
+,{"stream_name":"stderr","time":237.500010586,"data":"[NbConvertApp] Converting notebook __notebook__.ipynb to notebook\n"}
+,{"stream_name":"stderr","time":237.586656992,"data":"[NbConvertApp] Writing 123126 bytes to __notebook__.ipynb\n"}
+,{"stream_name":"stderr","time":240.190144672,"data":"[NbConvertApp] Converting notebook __notebook__.ipynb to html\n"}
+,{"stream_name":"stderr","time":240.953076657,"data":"[NbConvertApp] Writing 676069 bytes to __results__.html\n"}
+]

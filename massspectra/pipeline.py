@@ -57,7 +57,7 @@ def _fingerprints_for(lib, positions, cfg):
 
 
 def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=None,
-            library=None, index=None, external=None, drop_ik14=None, log=print):
+            library=None, index=None, external=None, drop_ik14=None, combiner=None, log=print):
     """Compute all per-molecule features. Returns a context dict for rank().
 
     test_df: query spectra (test.parquet rows, or validation queries).
@@ -66,6 +66,8 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
     library / index: pre-built Library / AnalogIndex to reuse (else built here).
     external: external candidate pool DataFrame (or None).
     drop_ik14: training structures removed from the pool ('novel' mode).
+    combiner: pre-built combine.Combiner (V1.6); with cfg.use_enum and none
+              given, one is built from the fragment table for this library.
     """
     t0 = time.time()
     lib = library or Library.build(train_source, exclude_spectrum_ids, external, drop_ik14, log=log)
@@ -164,6 +166,12 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
             keys_n, sc = index.neighbours(Qf[qi], Qn[qi], q_pos[qi], cfg, excl)
             pos_n = lib.key_index.get_indexer(keys_n)          # map keys to this Library
             neigh[mol] = (pos_n[pos_n >= 0].astype(np.int64), sc[pos_n >= 0])
+        # V1.6: building-block recombination of the neighbours -> extra candidates
+        if cfg.use_enum:
+            from .combine import add_enumerated, get_combiner
+            comb = combiner or get_combiner(train_source, lib, cfg, log=log)
+            if comb is not None:
+                lib = add_enumerated(lib, feats, neigh, masses, comb, cfg, log=log)
         # Fingerprints for every candidate and neighbour (computed once each)
         needed = np.unique(np.concatenate(
             [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
@@ -230,7 +238,15 @@ def score(f, ctx, cfg):
             + cfg.w_analog * f["analog"]                                     # analog evidence
             + cfg.w_ppm * np.exp(-(f["ppm"] / cfg.ppm_tol) ** 2)             # mass accuracy
             + cfg.w_prior * np.log1p(lib.n_spectra[f["idx"]]) / np.log1p(ctx["max_n"])  # popularity
-            + cfg.w_nospec * (~f["has_spec"]))                               # spectrum-less bonus
+            + cfg.w_nospec * (~f["has_spec"])                                # spectrum-less bonus
+            + _enum_terms(f, cfg))                                           # V1.6 products
+
+
+def _enum_terms(f, cfg):
+    """Bonus for recombined products (0 for every other candidate)."""
+    if "enum" not in f:
+        return 0.0
+    return cfg.w_enum * f["enum"] + cfg.w_enum_prior * f["enum_prior"]
 
 
 def rank(ctx, cfg):

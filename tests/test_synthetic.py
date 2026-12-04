@@ -315,6 +315,116 @@ def test_external_spectra():
     assert ctx["lib"].n_spectra[ctx["lib"].key_index.get_indexer(sorted(held))].min() > 0
 
 
+def _fake_table():
+    """Fragment table: structures K1..K3 built from acyl blocks A1, A2 and amines B1, B2."""
+    m = {"A1": 150.0, "A2": 160.0, "B1": 100.0, "B2": 120.0}
+    rows = [("K1", "amide", "A1", "B1"), ("K2", "amide", "A2", "B1"), ("K3", "amide", "A1", "B2")]
+    return pd.DataFrame([(k, kind, a, b, m[a], m[b]) for k, kind, a, b in rows],
+                        columns=["inchikey14", "kind", "acyl", "amine", "m_acyl", "m_amine"])
+
+
+def test_combiner_propose():
+    """Swapping one block of a neighbour finds the held-out product A2+B2 (V1.6)."""
+    from massspectra.combine import Combiner
+    comb = Combiner(_fake_table())
+    pairs = {(comb.acyl_smi[a], comb.amine_smi[b]) for a, b, _ in
+             comb.propose(["K2"], [0.9], 280.0, 0.005)}
+    assert ("A2", "B2") in pairs, pairs                      # keep A2, swap B1 -> B2
+    # Leak control: if B2's only source (K3) is not in the library, it cannot be used
+    comb2 = Combiner(_fake_table(), allowed={"K1", "K2"})
+    pairs2 = {(comb2.acyl_smi[a], comb2.amine_smi[b]) for a, b, _ in
+              comb2.propose(["K2"], [0.9], 280.0, 0.005)}
+    assert ("A2", "B2") not in pairs2
+    print("combiner propose ok")
+
+
+def test_add_enumerated():
+    """Products join a molecule's candidates; old positions and scores stay valid."""
+    import massspectra.combine as cb
+    from massspectra.library import Library
+    from massspectra.pipeline import score
+    lib = Library(pd.DataFrame({
+        "inchikey14": ["K1", "K2", "K3"], "normalized_smiles": ["A1B1", "A2B1", "A1B2"],
+        "molecular_formula": ["x", "y", "z"], "mass": [250.0, 260.0, 270.0],
+        "n_spectra": [3, 2, 1], "is_external": [False] * 3}))
+    old_zip = cb._zip
+    cb._zip = lambda a, b: (a + b, "IK_" + a + b, "C1")       # stand-in for RDKit
+    cb._ZIP_CACHE.clear()
+    try:
+        feats = {"m1": {"idx": np.array([1]), "ppm": np.array([5.0]),
+                        "direct_cos": np.array([0.5]), "direct_ent": np.array([0.5]),
+                        "has_spec": np.array([True]), "analog": np.array([0.1])}}
+        neigh = {"m1": (np.array([1]), np.array([0.9]))}
+        cfg = Config(); cfg.enum_max = 10
+        ext = cb.add_enumerated(lib, feats, neigh, pd.Series({"m1": 280.0}),
+                                cb.Combiner(_fake_table()), cfg, log=lambda *a: None)
+    finally:
+        cb._zip = old_zip
+        cb._ZIP_CACHE.clear()
+    f = feats["m1"]
+    assert list(ext.ik14[:3]) == ["K1", "K2", "K3"] and "IK_A2B2" in ext.key_index
+    assert ext.ik14[f["idx"][0]] == "K2" and f["enum"].tolist()[0] == 0
+    new = ext.key_index.get_loc("IK_A2B2")
+    assert ext.is_enum[new] and ext.n_spectra[new] == 0 and new in f["idx"]
+    cfg.w_enum = 0.5
+    s = score(f, {"lib": ext, "max_n": 3}, cfg)
+    assert len(s) == len(f["idx"])
+    print("add enumerated ok")
+
+
+def test_prepare_with_enum():
+    """prepare() with use_enum and an injected fragment table runs and adds products."""
+    import massspectra.combine as cb
+    from massspectra.pipeline import prepare, rank
+    df = synth(seed=5).drop(columns=["spectrum_id"])
+    keys = sorted(df["inchikey14"].unique())
+    held = set(keys[:20])
+    train = FrameSource(df[~df["inchikey14"].isin(held)].reset_index(drop=True))
+    q = df[df["inchikey14"].isin(held)].groupby("inchikey14").head(1).copy()
+    q["molecule_id"] = "m_" + q["inchikey14"]
+    # Fake cuts: each structure = family acyl block + own amine block, masses adding up
+    s = df.drop_duplicates("inchikey14")
+    mass = s["molecular_formula"].map(formula_mass).to_numpy()
+    fam = s["normalized_smiles"].str[:6].to_numpy()
+    table = pd.DataFrame({"inchikey14": s["inchikey14"].to_numpy(), "kind": "amide",
+                          "acyl": "AC" + fam, "amine": "AM" + s["inchikey14"].to_numpy(),
+                          "m_acyl": 100.0, "m_amine": mass - 100.0})
+    cfg = Config(); cfg.use_enum = True
+    old = dict(cb._TABLES); old_zip = cb._zip
+    cb._TABLES[tuple(cfg.enum_libs.split(","))] = table
+    cb._zip = lambda a, b: (a + b, "P_" + a + b, "C1")
+    cb._ZIP_CACHE.clear()
+    try:
+        ctx = prepare(q, train, cfg, log=lambda *a: None)
+        sub, ranked = rank(ctx, cfg)
+    finally:
+        cb._TABLES.clear(); cb._TABLES.update(old); cb._zip = old_zip; cb._ZIP_CACHE.clear()
+    assert ctx["lib"].is_enum.sum() > 0
+    assert len(sub) == q["molecule_id"].nunique()
+    print(f"prepare with enum ok ({int(ctx['lib'].is_enum.sum())} products)")
+
+
+def test_rdkit_cut_zip():
+    """Real RDKit: cut masses add up and re-joining gives back the molecule."""
+    from massspectra.combine import _cut, _zip, have_rdkit
+    if not have_rdkit():
+        print("rdkit cut/zip: skipped (no RDKit)")
+        return
+    from rdkit import Chem
+    from rdkit.Chem import Descriptors
+    for smi in ["CC(=O)NC1CCCCC1", "Cc1ccc(S(=O)(=O)NCC2CCOC2)cc1",
+                "O=C(c1ccccc1F)N(Cc1ccc(F)cc1)C1CCS(=O)(=O)C1"]:
+        mol = Chem.MolFromSmiles(smi)
+        ik = Chem.MolToInchiKey(mol)[:14]
+        cuts = _cut(smi)
+        assert cuts, smi
+        for kind, acyl, amine, ma, mb in cuts:
+            assert abs(ma + mb - Descriptors.ExactMolWt(mol)) < 1e-4, (smi, ma + mb)
+            r = _zip(acyl, amine)
+            assert r is not None and r[1] == ik, (smi, acyl, amine, r)
+    print("rdkit cut/zip ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -328,3 +438,7 @@ if __name__ == "__main__":
     test_multisource_ids()
     test_spectra_parsers()
     test_external_spectra()
+    test_combiner_propose()
+    test_add_enumerated()
+    test_prepare_with_enum()
+    test_rdkit_cut_zip()

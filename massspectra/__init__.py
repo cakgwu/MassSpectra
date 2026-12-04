@@ -14,8 +14,9 @@ metric       MRR@25 and the competition's InChIKey14 key
 submission   submission.csv writer and rule checker
 diagnostics  per-molecule miss analysis, results and predictions tables
 benchmark    fixed Kaggle-shaped test sets from known compounds (V1.4)
+combine      building-block recombination candidates (V1.6)
 """
 
-VERSION = "1.5.0"     # also used for the README title and release zip name
+VERSION = "1.6.0"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
