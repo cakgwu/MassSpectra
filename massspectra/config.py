@@ -77,6 +77,18 @@ class Config:
     w_pubmed: float = 0.0            # bonus x log(1 + PubMed count), scaled per molecule
     w_patent: float = 0.0            # bonus x log(1 + patent count), scaled per molecule
 
+    # V1.8 CandidateGenerator (modify.py): analog neighbours with plant
+    # modifications added (sugars, acyl, methyl, OH, prenyl, sulfate) or removed
+    use_mod: bool = False            # off by default until measured on a class-3 benchmark
+    mod_neighbors: int = 10          # relatives per molecule
+    mod_depth: int = 2               # additions per product (after at most one removal)
+    mod_cap: int = 60                # positional variants per relative and sequence
+    mod_max: int = 200               # generated structures per molecule (best first)
+    mod_step_decay: float = 0.5      # prior x this per extra step
+    mod_ops: str = ""                # '' = all additions; else comma list of names
+    w_mod: float = 0.0               # bonus for every generated structure
+    w_mod_prior: float = 0.0         # bonus x prior (neighbour match, fewer steps)
+
     # V1.6 building-block recombination (combine.py): products of the analog
     # neighbours' building blocks become extra spectrum-less candidates
     use_enum: bool = False           # off by default until tuned on an enveda-180 benchmark

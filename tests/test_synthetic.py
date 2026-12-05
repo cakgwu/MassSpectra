@@ -499,6 +499,85 @@ def test_priors():
     print("priors ok")
 
 
+def test_mod_sequences():
+    """Addition masses and sorted sequences for the CandidateGenerator (V1.8)."""
+    from massspectra.modify import add_deltas, sequences
+    d = add_deltas()
+    assert abs(d["hexose"] - 162.05282) < 1e-4 and abs(d["O-methyl"] - 14.01565) < 1e-4
+    assert abs(d["hydroxyl"] - 15.99491) < 1e-4 and abs(d["deoxyhexose"] - 146.05791) < 1e-4
+    seqs = sequences(["hexose", "O-methyl"], 2)
+    assert [s for s, _ in seqs] == [("O-methyl",), ("O-methyl", "O-methyl"), ("hexose",),
+                                    ("O-methyl", "hexose"), ("hexose", "hexose")]
+    assert all(a[1] <= b[1] for a, b in zip(seqs, seqs[1:]))
+    print("mod sequences ok")
+
+
+def test_add_modified():
+    """Generated structures join candidates; V1.6 arrays are padded; scoring works."""
+    import massspectra.modify as M
+    from massspectra.library import Library
+    from massspectra.pipeline import score
+    lib = Library(pd.DataFrame({
+        "inchikey14": ["K1", "K2"], "normalized_smiles": ["S1", "S2"],
+        "molecular_formula": ["x", "y"], "mass": [300.0, 302.0],
+        "n_spectra": [3, 2], "is_external": [False, False]}))
+    old = (M.have_rdkit, M.generate)
+    M.have_rdkit = lambda: True
+    M.generate = lambda smi, m, tol, depth, cap=60, seqs=None: [
+        ("G1" + smi, "IK_G1" + smi, "C1", m, 1, "+hexose"),
+        ("G2" + smi, "IK_G2" + smi, "C1", m + 0.001, 2, "+hexose +O-methyl"),
+        ("K1", "K1", "x", 300.0, 1, "-glycoside")]              # existing: skipped
+    try:
+        feats = {"m1": {"idx": np.array([0]), "ppm": np.array([1.0]),
+                        "direct_cos": np.array([0.4]), "direct_ent": np.array([0.4]),
+                        "has_spec": np.array([True]), "analog": np.array([0.2]),
+                        "enum": np.array([0.0]), "enum_prior": np.array([0.0])}}
+        neigh = {"m1": (np.array([1, 0]), np.array([0.9, 0.5]))}
+        cfg = Config()
+        ext = M.add_modified(lib, feats, neigh, pd.Series({"m1": 462.0}), cfg,
+                             log=lambda *a: None)
+    finally:
+        M.have_rdkit, M.generate = old
+    f = feats["m1"]
+    n = len(f["idx"])
+    assert {"IK_G1S2", "IK_G2S2", "IK_G1S1", "IK_G2S1"} <= set(ext.key_index)
+    assert n == 5 and all(len(f[c]) == n for c in ("ppm", "analog", "enum", "mod", "mod_prior"))
+    assert f["mod"].tolist() == [0, 1, 1, 1, 1] and f["mod_prior"].max() == 1.0
+    best = ext.ik14[f["idx"][1 + int(np.argmax(f["mod_prior"][1:]))]]
+    assert best == "IK_G1S2"                    # best neighbour, one step
+    cfg.w_mod = 0.3
+    assert len(score(f, {"lib": ext, "max_n": 3}, cfg)) == n
+    print("add modified ok")
+
+
+def test_rdkit_generator():
+    """Real RDKit: flavonol modifications rebuild known glycosides and methyl ethers."""
+    from massspectra.modify import generate, have_rdkit
+    if not have_rdkit():
+        print("rdkit generator: skipped (no RDKit)")
+        return
+    from rdkit import Chem
+    from rdkit.Chem import Descriptors
+    ik = lambda s: Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14]
+    mw = lambda s: Descriptors.ExactMolWt(Chem.MolFromSmiles(s))
+    quercetin = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"
+    isoquercitrin = "OCC1OC(Oc2c(-c3ccc(O)c(O)c3)oc3cc(O)cc(O)c3c2=O)C(O)C(O)C1O"
+    isorhamnetin = "COc1cc(-c2oc3cc(O)cc(O)c3c(=O)c2O)ccc1O"
+    cases = [(quercetin, isoquercitrin, "+hexose"),        # glycosylation
+             (isoquercitrin, quercetin, "-glycoside"),     # deglycosylation
+             (isorhamnetin, quercetin, "-O-methyl"),       # demethylation
+             (quercetin, isorhamnetin, "+O-methyl"),       # methylation
+             (kaempferol, quercetin, "+hydroxyl")]         # aromatic hydroxylation
+    for start, want, route in cases:
+        m = mw(want)
+        got = generate(start, m, m * 30e-6, depth=2)
+        keys = {g[1] for g in got}
+        assert ik(want) in keys, (route, len(got))
+        assert all(abs(g[3] - m) <= m * 30e-6 for g in got)
+    print("rdkit generator ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -518,3 +597,6 @@ if __name__ == "__main__":
     test_rdkit_cut_zip()
     test_benchmark_ingest_lib()
     test_priors()
+    test_mod_sequences()
+    test_add_modified()
+    test_rdkit_generator()

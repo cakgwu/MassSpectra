@@ -15,8 +15,9 @@ submission   submission.csv writer and rule checker
 diagnostics  per-molecule miss analysis, results and predictions tables
 benchmark    fixed Kaggle-shaped test sets from known compounds (V1.4)
 combine      building-block recombination candidates (V1.6)
+modify       CandidateGenerator: plant modifications of known relatives (V1.8)
 """
 
-VERSION = "1.7.0"     # also used for the README title and release zip name
+VERSION = "1.8.0"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"

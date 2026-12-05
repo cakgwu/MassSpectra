@@ -172,6 +172,10 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
             comb = combiner or get_combiner(train_source, lib, cfg, log=log)
             if comb is not None:
                 lib = add_enumerated(lib, feats, neigh, masses, comb, cfg, log=log)
+        # V1.8: CandidateGenerator - neighbours with plant modifications added / removed
+        if cfg.use_mod:
+            from .modify import add_modified
+            lib = add_modified(lib, feats, neigh, masses, cfg, log=log)
         # Fingerprints for every candidate and neighbour (computed once each)
         needed = np.unique(np.concatenate(
             [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
@@ -263,10 +267,13 @@ def _prior_terms(f, lib, cfg):
 
 
 def _enum_terms(f, cfg):
-    """Bonus for recombined products (0 for every other candidate)."""
-    if "enum" not in f:
-        return 0.0
-    return cfg.w_enum * f["enum"] + cfg.w_enum_prior * f["enum_prior"]
+    """Bonus for generated candidates: V1.6 recombination, V1.8 modifications (0 otherwise)."""
+    t = 0.0
+    if "enum" in f:
+        t = t + cfg.w_enum * f["enum"] + cfg.w_enum_prior * f["enum_prior"]
+    if "mod" in f:
+        t = t + cfg.w_mod * f["mod"] + cfg.w_mod_prior * f["mod_prior"]
+    return t
 
 
 def rank(ctx, cfg):

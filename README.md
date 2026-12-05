@@ -1,4 +1,4 @@
-# MassSpectra V1.7.0
+# MassSpectra V1.8.0
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -46,6 +46,12 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.6.2 | `np200`: 200 of Enveda's natural-product examples (50 class 1, 150 class 2), COCONUT + PubChemLite | 0.509 (local): class 1 0.806, class 2 0.411 |
 | V1.6.2 | Sweep on np200: `w_analog` 1–4 × `w_nospec` 0.4–1.0 | 0.476 – 0.517 (best `w_analog=1`, `w_nospec=0.6`) |
 | V1.7.0 | Notability priors: `n_db` (pool databases holding a candidate, every loaded source counted, also those left out of the candidates), PubMed and patent counts (`scripts/build_priors.py` → `prior_pubchemlite.parquet`); `w_db`, `w_pubmed`, `w_patent` (default 0); `truth_n_db` benchmark slice | — |
+| V1.7.0 | np200 sweep: `w_db` 0–0.8 × `w_pubmed` 0–0.8 | 0.866 (local, `w_db=0.8`, `w_pubmed=0.8`) |
+| V1.7.0 | Kaggle: priors `w_db=0.4`, `w_pubmed=0.4`, all five pools attached (COCONUT + PubChemLite as candidates) | 0.204 Kaggle |
+| V1.7.0 | Kaggle: B again, COCONUT + PubChemLite, priors off, all inputs re-uploaded | 0.242 Kaggle |
+| V1.7.0 | Kaggle C: as above, `w_nospec = 0.8` | **0.244 Kaggle (best)** |
+| V1.7.0 | Kaggle D: C with COCONUT only | 0.242 Kaggle |
+| V1.8.0 | CandidateGenerator (`modify.py`): new structures from the analog neighbours by adding or removing plant modifications (sugars, acyl groups, methyl, hydroxyl, prenyl, sulfate) to hit the query mass; `use_mod`, `w_mod`, `w_mod_prior` (**off by default**) | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 
@@ -58,6 +64,7 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 5. **Analog channel.** A global index holds two spectra per structure and polarity, 30 peaks each (≈718 k spectra, built in about 25 s). Each query finds its 10 best-matching library structures at any mass. Candidates score by Tanimoto similarity to those neighbours, weighted by match³. Fingerprints are RDKit Morgan (radius 2, 2048 bits), or hashed SMILES n-grams without RDKit. Fingerprints are cached by InChIKey14 across validation modes.
 6. **Ranking.** Direct + `w_analog` · analog + small bonuses for low ppm error and many library spectra + `w_nospec` for candidates with no library spectra.
 6a. **Notability priors (V1.7).** Compounds found in real samples tend to be well known. Each candidate carries `n_db`, the number of pool databases holding it, counted over every loaded pool file, including sources that `external_sources` keeps out of the candidates (so ChEBI, Mcule or SureChEMBL act as evidence without adding decoys), and its PubChemLite PubMed and patent counts. Score += `w_db` · n_db / max + `w_pubmed` · log(1 + PubMed) and `w_patent` · log(1 + patents), each scaled to the molecule's best candidate. All three default to 0.
+6c. **CandidateGenerator (V1.8, optional, `use_mod`).** New natural products are mostly known ones with a small change. For each query, the 10 analog neighbours are taken as relatives; each also gives "parents" with one group removed (O- or C-glycosidic sugar, ester acyl, O-/N-methyl, aromatic OH, sulfate). For each relative and parent, the gap to the query's neutral mass is matched (± 30 ppm) against sums of up to two additions (hexose, C-hexose, deoxyhexose, pentose, glucuronide, O-/N-methyl, aromatic OH, acetyl, malonyl, coumaroyl, caffeoyl, feruloyl, galloyl, sulfate, prenyl), applied at every suitable site with RDKit. Up to 200 new structures per molecule join the candidates without spectra, scored by the analog channel plus `w_mod` and `w_mod_prior` (neighbour match, halved per extra step). Positional variants compete, so the true structure lands in the top 25 more often than first.
 6b. **Building-block recombination (V1.6, optional, `use_enum`).** Training structures of `enum_libs` (default `enveda-180`) are cut once at each acyclic amide or sulfonamide bond into an acyl and an amine block (RDKit; cached as `data/fragments_<lib>.parquet`). For each query, the cuts of its 10 analog neighbours are recombined: one block kept, the other swapped for any block whose mass makes the product hit the neutral mass within 30 ppm. Up to 150 new products per molecule join the candidates without spectra, scored by the analog channel plus `w_enum` / `w_enum_prior`. Only blocks of structures present in the library are used, so a held-out benchmark molecule is rebuilt only from blocks that other compounds also contain.
 7. **Submit.** The top 25 unique InChIKey14s are written as their SMILES, joined by `;`. `scripts/build_notebook.py` embeds the package in `kaggle/massspectra.ipynb`. Kaggle reruns it with internet off on the hidden test set (≈400 molecules, ≈1,500 Bruker timsTOF spectra).
 
@@ -111,6 +118,10 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 - The notebook's own run (Save & Run All) uses the **visible** `test.parquet`, a dummy drawn from enveda-180: all 400 rank-1 guesses there are enveda-180 structures. Its output (`predictions_detail.csv`) says nothing about the hidden test set, which Kaggle scores without showing output. V1.6 recombination was built on a misreading of that output and stays off by default; it can still be measured on an `--ingest-lib enveda-180` benchmark.
 - V1.4.1 loaded only the first `external_pool.parquet` under `/kaggle/input`; V1.4.3+ loads and merges every attached pool file. B's weights scored 0.242 (V1.4.1) but 0.221 / 0.220 (V1.4.6 / V1.5.0) and 0.204 with Mcule: the extra attached pools are the likely cause (pinned-source submission pending).
 - ChEBI 2.0 (CC BY 4.0): 201,741 SMILES → 119,081 structures (`pool_chebi.parquet`). Built, not used.
+- With all inputs re-uploaded, V1.7.0 reproduces B's 0.242 exactly (COCONUT + PubChemLite, priors off): the 0.221 runs had older or incomplete dataset versions attached, not a code problem.
+- The notability priors cost 0.038 on Kaggle (0.204 vs 0.242) although they lifted np200 from 0.509 to 0.853: the hidden compounds are not the well-known natural products of Enveda's examples, so np200 checks mechanics but not Kaggle direction.
+- `w_nospec` 0.2 → 0.6 → 0.8 scored 0.223 → 0.242 → 0.244: weighting spectrum-less candidates up still helps, with shrinking returns. PubChemLite adds 0.002 over COCONUT alone.
+- About 59 % of the hidden compounds are estimated to be in no database. Only generated candidates (V1.8) can reach them.
 - Pinned to COCONUT + PubChemLite, B scored 0.221 on Kaggle, so the extra pools did not cause the drop from 0.242. Code and weights are unchanged since V1.4.1; the pool files or other inputs differ, or Kaggle's side changed (resubmitting the V1.4.1 version settles it).
 - np200 (Enveda's natural-product examples): every class-2 answer is a candidate (`truth_found_as`), yet only 24 % rank first. Ranking, not coverage, limits it. Weakest: shikimates and phenylpropanoids 0.416 (positional isomers), negative mode 0.398, 50+ same-formula isomers 0.406; alkaloids best (0.638).
 - Weights move points between classes: `w_nospec` 0.4 → 1.0 takes class 1 from 0.826 to 0.422 and class 2 from 0.364 to 0.506 (w_analog 2). The best np200 setting (`w_analog=1`, 0.517) beats the defaults (0.509) by under 0.01.
@@ -139,13 +150,14 @@ Local scores come from `validate` and `sweep` on held-out training structures (d
 | `make-testset --ingest-lib enveda-np-examples` | Benchmark molecules and query spectra from one training library (V1.6.2); class 2 hides every spectrum of the structure, from all libraries, so it is findable only through the pool (or recombination) |
 | `fragments` | Build or load the building-block table for `enum_libs` and print the most used blocks (V1.6) |
 | `--set w_db=0.3` | Notability priors (V1.7): `w_db`, `w_pubmed`, `w_patent`; `priors` = `auto` (`prior_*.parquet` in `data/` or under `/kaggle/input`), `''` or a file / folder |
+| `--set use_mod=true` | CandidateGenerator (V1.8): `mod_neighbors`, `mod_depth`, `mod_cap`, `mod_max`, `mod_step_decay`, `mod_ops`, `w_mod`, `w_mod_prior`; measure on a class-3 benchmark (`make-testset --mix 0.25,0,0.75`) |
 | `--set use_enum=true` | Add recombination candidates (`enum_neighbors`, `enum_max`, `w_enum`, `w_enum_prior`, `enum_workers`) |
 | `--set external_sources=coconut` | Use only the listed sources from the pool (comma list; empty = all) |
 | `--set external_spectra=PATH` | Spectral libraries to chain after training: `auto` (default: `spectra_*.parquet` in `data/`, or every one under `/kaggle/input`), `''` for none, or a file, folder or comma list |
 | `--set spectra_sources=msnlib` | Use only the listed spectral libraries (comma list of tags; empty = all) |
 | `scripts/build_notebook.py` | Embed the package in `kaggle/massspectra.ipynb` for submission |
 | `scripts/package_release.py` | Code-only release zip, `dist/MassSpectra_V<version>.zip` |
-| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring, split pools, blind sources, MultiSource IDs, MGF/MSP parsing, external-spectra gain, building-block proposals and leak control, recombination in `prepare`, RDKit cut/zip round trip (skipped without RDKit), single-library benchmarks, notability priors |
+| `tests/test_synthetic.py` | Adduct masses, entropy identity, synthetic end-to-end, external pool and `novel` mode, benchmark build and scoring, split pools, blind sources, MultiSource IDs, MGF/MSP parsing, external-spectra gain, building-block proposals and leak control, recombination in `prepare`, RDKit cut/zip round trip (skipped without RDKit), single-library benchmarks, notability priors, CandidateGenerator plumbing and RDKit flavonol round trips (glycosylation, deglycosylation, (de)methylation, hydroxylation) |
 
 ## Environment
 
