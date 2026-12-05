@@ -32,13 +32,14 @@ class Library:
         self.is_external = (s["is_external"].to_numpy() if "is_external" in s
                             else np.zeros(len(s), bool))
         self.key_index = pd.Index(self.ik14)               # InChIKey14 -> position lookups
-        self.is_enum = np.zeros(len(s), bool)              # recombined products (V1.6)
+        self.is_enum = np.zeros(len(s), bool)              # generated structures (V1.6, V1.8)
+        self.is_pc = np.zeros(len(s), bool)                # PubChem-tier structures (V1.9)
         # Notability priors (V1.7): databases holding the structure, literature counts
         for c in PRIOR_COLUMNS:
             setattr(self, c, s[c].to_numpy(float) if c in s else np.zeros(len(s)))
         self.max_db = float(self.n_db.max()) if len(s) else 0.0
 
-    def appended(self, products):
+    def appended(self, products, kind="enum"):
         """New Library = this one + spectrum-less products appended at the end (V1.6).
 
         Existing positions are unchanged, so per-molecule candidate indices stay
@@ -53,7 +54,9 @@ class Library:
         new.smiles = np.r_[self.smiles, p["normalized_smiles"].to_numpy()]
         new.n_spectra = np.r_[self.n_spectra, np.zeros(len(p), self.n_spectra.dtype)]
         new.is_external = np.r_[self.is_external, np.ones(len(p), bool)]
-        new.is_enum = np.r_[self.is_enum, np.ones(len(p), bool)]
+        new.is_enum = np.r_[self.is_enum, np.full(len(p), kind == "enum")]
+        new.is_pc = np.r_[getattr(self, "is_pc", np.zeros(len(self.ik14), bool)),
+                          np.full(len(p), kind == "pubchem")]
         for c in PRIOR_COLUMNS:
             setattr(new, c, np.r_[getattr(self, c), np.zeros(len(p))])
         new.max_db = self.max_db

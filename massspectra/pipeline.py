@@ -176,6 +176,10 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
         if cfg.use_mod:
             from .modify import add_modified
             lib = add_modified(lib, feats, neigh, masses, cfg, log=log)
+        # V1.9: PubChem channel - mass-window structures from the ~106 M PubChem tier
+        if cfg.use_pubchem:
+            from .pubchem import add_pubchem, load_tier
+            lib = add_pubchem(lib, feats, neigh, masses, cfg, load_tier(cfg, log=log), log=log)
         # Fingerprints for every candidate and neighbour (computed once each)
         needed = np.unique(np.concatenate(
             [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
@@ -267,12 +271,14 @@ def _prior_terms(f, lib, cfg):
 
 
 def _enum_terms(f, cfg):
-    """Bonus for generated candidates: V1.6 recombination, V1.8 modifications (0 otherwise)."""
+    """Bonus for added candidates: V1.6 recombination, V1.8 modifications, V1.9 PubChem."""
     t = 0.0
     if "enum" in f:
         t = t + cfg.w_enum * f["enum"] + cfg.w_enum_prior * f["enum_prior"]
     if "mod" in f:
         t = t + cfg.w_mod * f["mod"] + cfg.w_mod_prior * f["mod_prior"]
+    if "pc" in f:
+        t = t + cfg.w_pc * f["pc"] + cfg.w_pc_prior * f["pc_prior"]
     return t
 
 

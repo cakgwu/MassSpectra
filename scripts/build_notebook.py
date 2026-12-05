@@ -23,7 +23,7 @@ from massspectra import VERSION  # noqa: E402
 
 # Package modules embedded in the notebook (import order does not matter).
 MODULES = ["__init__", "config", "chem", "data", "spectra", "library", "fingerprints",
-           "analog", "metric", "submission", "pipeline", "diagnostics", "combine", "modify"]
+           "analog", "metric", "submission", "pipeline", "diagnostics", "combine", "modify", "pubchem"]
 
 
 def code(src):
@@ -72,6 +72,7 @@ RUN_CELL = (
     "# V1.6: cfg.use_enum = True adds building-block recombination candidates (builds the\n"
     "# fragment table in the run, or uses an attached fragments_enveda-180.parquet)\n"
     "# V1.8: cfg.use_mod = True adds CandidateGenerator structures (needs the RDKit wheel)\n"
+    "# V1.9: cfg.use_pubchem = True adds PubChem-tier structures (attach a dataset with pc_mass.npy)\n"
     "data_dir, train, test = open_sources()\n"
     "print('data:', data_dir)\n"
     "# attach datasets with spectra_<source>.parquet (e.g. MSnLib); cfg.external_spectra = '' disables\n"

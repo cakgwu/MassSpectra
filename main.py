@@ -169,6 +169,18 @@ def cmd_fragments(args, cfg):
         print(f"most used {side} blocks:\n{top.to_string()}")
 
 
+def cmd_pubchem(args, cfg):
+    """Show the PubChem tier's arrays and a few rows (V1.9)."""
+    from massspectra.pubchem import describe, find_tier
+    folder = find_tier(cfg.pubchem_dir, args.data_dir)
+    if folder is None:
+        print("no PubChem tier found: put pc_mass.npy, pc_smiles.npy, pc_off.npy in data\\pubchem "
+              "or pass --set pubchem_dir=PATH")
+        return 1
+    print(f"PubChem tier in {folder}")
+    describe(folder)
+
+
 def cmd_evaluate(args, cfg):
     """Score a saved test set; print per-class and per-slice MRR@25; save CSVs."""
     d, train, _ = open_sources(args.data_dir)
@@ -275,6 +287,7 @@ def main(argv=None):
                     help="draw molecules from one training library, e.g. enveda-180 (V1.6)")
 
     sub.add_parser("fragments", help="build/summarise the building-block table (V1.6)")
+    sub.add_parser("pubchem", help="inspect the PubChem tier arrays (V1.9)")
 
     ev = sub.add_parser("evaluate")
     ev.add_argument("--testset", required=True)
@@ -291,7 +304,7 @@ def main(argv=None):
     commands = {"inspect": cmd_inspect, "validate": cmd_validate, "sweep": cmd_sweep,
                 "predict": cmd_predict, "check": cmd_check,
                 "make-testset": cmd_make_testset, "evaluate": cmd_evaluate,
-                "fragments": cmd_fragments}
+                "fragments": cmd_fragments, "pubchem": cmd_pubchem}
     return commands[args.cmd](args, cfg) or 0
 
 

@@ -578,6 +578,81 @@ def test_rdkit_generator():
     print("rdkit generator ok")
 
 
+def _fake_tier(folder, smiles, masses, n_plus_one=True, lsid=None):
+    """Write a tiny PubChem tier in the published layout."""
+    folder.mkdir(parents=True, exist_ok=True)
+    order = np.argsort(masses, kind="mergesort")
+    smiles = [smiles[i] for i in order]
+    masses = np.asarray(masses, float)[order]
+    raw = [s.encode() for s in smiles]
+    off = np.cumsum([0] + [len(r) for r in raw])
+    np.save(folder / "pc_mass.npy", masses)
+    np.save(folder / "pc_smiles.npy", np.frombuffer(b"".join(raw), dtype=np.uint8))
+    np.save(folder / "pc_off.npy", off if n_plus_one else off[:-1])
+    if lsid is not None:
+        np.save(folder / "pc_lsid.npy", np.asarray(lsid, float)[order])
+    return smiles, masses
+
+
+def test_pubchem_tier():
+    """Tier window, SMILES decoding for both offset layouts, popularity (V1.9)."""
+    import tempfile
+    from massspectra.pubchem import PubChemTier, find_tier
+    for n1 in (True, False):
+        d = Path(tempfile.mkdtemp()) / "pc"
+        smi, m = _fake_tier(d, ["CCO", "c1ccccc1O", "CCCCN", "OCC(O)CO"],
+                            [46.0419, 94.0419, 73.0891, 92.0473], n_plus_one=n1, lsid=[1, 2, 3, 4])
+        t = PubChemTier(d)
+        assert [t.smiles(i) for i in range(4)] == smi
+        w = t.window(94.0419, 10)
+        assert [t.smiles(int(i)) for i in w] == ["c1ccccc1O"]
+        assert len(t.window(80.0, 5e5, limit=2)) == 2                    # capped, nearest first
+        assert t.popularity(w).tolist() == [2.0] and find_tier(str(d)) == d
+    print("pubchem tier ok")
+
+
+def test_add_pubchem():
+    """PubChem rows join candidates: top-K, dedup vs library, gate, scoring (V1.9)."""
+    import tempfile
+    import massspectra.pubchem as P
+    from massspectra.library import Library
+    from massspectra.pipeline import score
+    d = Path(tempfile.mkdtemp()) / "pc"
+    names = ["CCCCCCO", "CCCCCCN", "CCCOCCC", "OCCCCCC", "CCCCCCS", "CCCCCCCl"]
+    _fake_tier(d, names, [102.104, 102.1045, 102.1043, 102.1042, 102.1041, 102.1044],
+               lsid=[5, 1, 1, 1, 0, 0])
+    tier = P.PubChemTier(d)
+    lib = Library(pd.DataFrame({
+        "inchikey14": ["K1", "IK_OCCCCCC"], "normalized_smiles": ["CCCCCCO", "OCCCCCC"],
+        "molecular_formula": ["x", "y"], "mass": [102.104, 102.1042],
+        "n_spectra": [3, 0], "is_external": [False, True]}))
+    old = (P._ik14, P.have_rdkit)
+    P._ik14 = lambda s: ("IK_" + s, "C6H14O", s)
+    P.have_rdkit = lambda: True
+    try:
+        base = lambda cos: {"idx": np.array([0]), "ppm": np.array([1.0]),
+                            "direct_cos": np.array([cos]), "direct_ent": np.array([0.3]),
+                            "has_spec": np.array([True]), "analog": np.array([0.2])}
+        feats = {"m1": base(0.3), "m2": base(0.95)}
+        neigh = {"m1": (np.array([0]), np.array([0.9])), "m2": (np.array([0]), np.array([0.9]))}
+        cfg = Config(); cfg.pc_top = 3; cfg.ppm_tol = 10
+        ext = P.add_pubchem(lib, feats, neigh, pd.Series({"m1": 102.1042, "m2": 102.1042}),
+                            cfg, tier, log=lambda *a: None)
+    finally:
+        P._ik14, P.have_rdkit = old
+    f = feats["m1"]
+    new = [ext.ik14[i] for i in f["idx"][1:]]
+    assert len(new) == 3 and "IK_OCCCCCC" not in new                 # already in the library
+    assert all(ext.is_pc[ext.key_index.get_loc(k)] for k in new)
+    assert len(feats["m2"]["idx"]) == 1                              # gated: library match 0.95
+    assert f["pc"].tolist() == [0, 1, 1, 1] and len(f["pc_prior"]) == 4
+    cfg.w_pc = 0.2
+    assert len(score(f, {"lib": ext, "max_n": 3}, cfg)) == 4
+    from massspectra.diagnostics import _source
+    assert _source(ext, int(f["idx"][1])) == "pubchem"
+    print("add pubchem ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -600,3 +675,5 @@ if __name__ == "__main__":
     test_mod_sequences()
     test_add_modified()
     test_rdkit_generator()
+    test_pubchem_tier()
+    test_add_pubchem()

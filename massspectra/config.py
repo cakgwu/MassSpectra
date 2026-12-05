@@ -77,6 +77,18 @@ class Config:
     w_pubmed: float = 0.0            # bonus x log(1 + PubMed count), scaled per molecule
     w_patent: float = 0.0            # bonus x log(1 + patent count), scaled per molecule
 
+    # V1.9 PubChem channel (pubchem.py): structures from the mass-sorted PubChem
+    # tier (pc_mass / pc_smiles / pc_off / pc_lsid .npy), pre-scored by analog
+    # similarity and popularity
+    use_pubchem: bool = False        # off by default until measured
+    pubchem_dir: str = "auto"        # auto: data/pubchem, data, or /kaggle/input/**/pc_mass.npy
+    pc_window: int = 5000            # tier rows per molecule (nearest mass first)
+    pc_top: int = 25                 # new PubChem structures per molecule
+    pc_gate: float = 0.9             # skip molecules whose best library cosine reaches this
+    pc_pop_w: float = 0.15           # popularity weight in the pre-score (public value)
+    w_pc: float = 0.0                # bonus for every PubChem structure
+    w_pc_prior: float = 0.0          # bonus x pre-score (scaled 0-1 per molecule)
+
     # V1.8 CandidateGenerator (modify.py): analog neighbours with plant
     # modifications added (sugars, acyl, methyl, OH, prenyl, sulfate) or removed
     use_mod: bool = False            # off by default until measured on a class-3 benchmark
