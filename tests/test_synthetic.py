@@ -659,6 +659,114 @@ def test_add_pubchem():
     print("add pubchem ok")
 
 
+def test_fpnet_features():
+    """Spectrum binning, losses, extras, duplicate bins; dense; log-likelihood (V2.0)."""
+    from massspectra import fpnet as F
+    i, v = F.featurize([100.05, 100.06, 150.0, 1200.0], [0.25, 1.0, 0.5, 0.9], 200.0,
+                       "[M+H]+", "positive", 20.0)
+    assert len(i) == len(set(i.tolist())) and np.all(np.diff(i) > 0)          # sorted, unique
+    assert v[i.tolist().index(1000)] == 1.0                                   # bin 100.0: max kept
+    assert (F.N_FRAG + 500) in i.tolist()                                     # loss 200-150 = 50 Da
+    assert 12000 not in i.tolist()                                            # 1200 m/z beyond range
+    base = F.N_FRAG + F.N_LOSS
+    assert abs(v[i.tolist().index(base)] - 0.2) < 1e-6                        # precursor / 1000
+    assert (base + 3 + F.ADDUCTS.index("[M+H]+")) in i.tolist()
+    j, _ = F.featurize([], [], 300.0, "[M+Foo]+", "negative", None)
+    assert (base + 3 + len(F.ADDUCTS) - 1) in j.tolist() and (base + 1) not in j.tolist()
+    X = F.dense([(i, v), (j, _)])
+    assert X.shape == (2, F.FEATURE_DIM) and X[0, 1000] == 1.0
+    # log-likelihood equals the brute-force Bernoulli sum
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=32)
+    Y = rng.random((5, 32)) < 0.3
+    p = 1 / (1 + np.exp(-z))
+    brute = (Y * np.log(p) + (~Y) * np.log(1 - p)).sum(1)
+    assert np.allclose(F.log_likelihood(Y, z), brute)
+    assert abs(F.zscore([1, 2, 3]).mean()) < 1e-12 and F.zscore([2, 2]).tolist() == [0, 0]
+    print("fpnet features ok")
+
+
+class _FakeFP:
+    """Stand-in for a trained FPNet: logits favour candidates whose name has 'O'."""
+    bits, radius = 64, 2
+
+    def predict(self, feats):
+        z = np.full((len(feats), self.bits), -2.0, np.float32)
+        z[:, 7] = 4.0                                    # bit 7 = 'has O' in _fake_bits
+        return z
+
+
+def _fake_bits(smiles_list, bits=64, radius=2):
+    out = np.zeros((len(smiles_list), bits), bool)
+    for r, s in enumerate(smiles_list):
+        out[r, 7] = "O" in str(s)
+        out[r, (sum(map(ord, str(s))) % 50) + 10] = True
+    return out
+
+
+def test_fpnet_in_pipeline():
+    """use_fpnet adds a z-scored `fp` feature to every candidate; w_fp moves ranks (V2.0)."""
+    import massspectra.fpnet as F
+    from massspectra.pipeline import prepare, rank, score
+    df = synth(seed=5).drop(columns=["spectrum_id"])
+    keys = sorted(df["inchikey14"].unique())
+    held = set(keys[:15])
+    train = FrameSource(df[~df["inchikey14"].isin(held)].reset_index(drop=True))
+    q = df[df["inchikey14"].isin(held)].groupby("inchikey14").head(2).copy()
+    q["molecule_id"] = "m_" + q["inchikey14"]
+    cfg = Config(); cfg.use_fpnet = True
+    old = (F.load_model, F.morgan_bits)
+    F.load_model = lambda cfg, log=print: _FakeFP()
+    F.morgan_bits = _fake_bits
+    try:
+        ctx = prepare(q, train, cfg, external=synth_external(df), log=lambda *a: None)
+    finally:
+        F.load_model, F.morgan_bits = old
+    for f in ctx["feats"].values():
+        assert len(f["fp"]) == len(f["idx"])
+        if len(f["idx"]) > 1 and f["fp"].std() > 0:
+            assert abs(f["fp"].mean()) < 1e-9                      # z-scored per molecule
+    f = next(v for v in ctx["feats"].values() if len(v["idx"]) > 3 and v["fp"].std() > 0)
+    cfg.w_fp = 50.0
+    s = score(f, ctx, cfg)
+    assert f["fp"][np.argmax(s)] == f["fp"].max()                  # large w_fp: FPNet decides
+    sub, _ = rank(ctx, cfg)
+    assert len(sub) == q["molecule_id"].nunique()
+    print("fpnet in pipeline ok")
+
+
+def test_pubchem_uses_fpnet():
+    """With FPNet logits the PubChem channel picks by fingerprint fit, not neighbours."""
+    import tempfile
+    import massspectra.fpnet as F
+    import massspectra.pubchem as P
+    from massspectra.library import Library
+    d = Path(tempfile.mkdtemp()) / "pc"
+    names = ["CCCCCCC", "CCCCCCN", "CCCCCCO", "CCCCCCS"]
+    _fake_tier(d, names, [100.0, 100.0001, 100.0002, 100.0003])
+    tier = P.PubChemTier(d)
+    lib = Library(pd.DataFrame({
+        "inchikey14": ["K1"], "normalized_smiles": ["CCCCCCC"], "molecular_formula": ["x"],
+        "mass": [100.0], "n_spectra": [3], "is_external": [False]}))
+    old = (P._ik14, P.have_rdkit, F.morgan_bits)
+    P._ik14 = lambda s: ("IK_" + s, "C7H16", s)
+    P.have_rdkit = lambda: True
+    F.morgan_bits = _fake_bits
+    try:
+        feats = {"m1": {"idx": np.array([0]), "ppm": np.array([1.0]), "direct_cos": np.array([0.2]),
+                        "direct_ent": np.array([0.2]), "has_spec": np.array([True]),
+                        "analog": np.array([0.0])}}
+        cfg = Config(); cfg.pc_top = 1; cfg.ppm_tol = 10
+        z = _FakeFP().predict([None])[0]
+        ext = P.add_pubchem(lib, feats, {"m1": (np.array([0]), np.array([0.9]))},
+                            pd.Series({"m1": 100.0001}), cfg, tier, log=lambda *a: None,
+                            fp_logits={"m1": z}, fp_model=_FakeFP())
+    finally:
+        P._ik14, P.have_rdkit, F.morgan_bits = old
+    assert [ext.ik14[i] for i in feats["m1"]["idx"][1:]] == ["IK_CCCCCCO"]   # the 'O' structure
+    print("pubchem uses fpnet ok")
+
+
 if __name__ == "__main__":
     test_adduct_math()
     test_entropy_identity()
@@ -683,3 +791,6 @@ if __name__ == "__main__":
     test_rdkit_generator()
     test_pubchem_tier()
     test_add_pubchem()
+    test_fpnet_features()
+    test_fpnet_in_pipeline()
+    test_pubchem_uses_fpnet()

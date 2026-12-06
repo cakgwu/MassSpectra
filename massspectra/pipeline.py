@@ -176,10 +176,23 @@ def prepare(test_df, train_source, cfg, exclude_spectrum_ids=None, exclude_ik14=
         if cfg.use_mod:
             from .modify import add_modified
             lib = add_modified(lib, feats, neigh, masses, cfg, log=log)
-        # V1.9: PubChem channel - mass-window structures from the ~106 M PubChem tier
+        # V2.0: FPNet - fingerprint probabilities per molecule from its spectra
+        fp_model, fp_logits = None, None
+        if cfg.use_fpnet:
+            from .fpnet import load_model, molecule_logits
+            fp_model = load_model(cfg, log=log)
+            if fp_model is not None:
+                fp_logits = molecule_logits(test_df, groups, fp_model)
+        # V1.9: PubChem channel - mass-window structures from the ~106 M PubChem tier,
+        # chosen by FPNet when it is loaded (else by analog similarity)
         if cfg.use_pubchem:
             from .pubchem import add_pubchem, load_tier
-            lib = add_pubchem(lib, feats, neigh, masses, cfg, load_tier(cfg, log=log), log=log)
+            lib = add_pubchem(lib, feats, neigh, masses, cfg, load_tier(cfg, log=log), log=log,
+                              fp_logits=fp_logits, fp_model=fp_model)
+        # V2.0: FPNet score for every candidate (pool, PubChem, generated)
+        if fp_logits is not None:
+            from .fpnet import add_fp_scores
+            add_fp_scores(lib, feats, fp_logits, fp_model.bits, fp_model.radius, log=log)
         # Fingerprints for every candidate and neighbour (computed once each)
         needed = np.unique(np.concatenate(
             [f["idx"] for f in feats.values()] + [n[0] for n in neigh.values()]
@@ -271,7 +284,7 @@ def _prior_terms(f, lib, cfg):
 
 
 def _enum_terms(f, cfg):
-    """Bonus for added candidates: V1.6 recombination, V1.8 modifications, V1.9 PubChem."""
+    """Extra terms: V1.6 recombination, V1.8 modifications, V1.9 PubChem, V2.0 FPNet."""
     t = 0.0
     if "enum" in f:
         t = t + cfg.w_enum * f["enum"] + cfg.w_enum_prior * f["enum_prior"]
@@ -279,6 +292,8 @@ def _enum_terms(f, cfg):
         t = t + cfg.w_mod * f["mod"] + cfg.w_mod_prior * f["mod_prior"]
     if "pc" in f:
         t = t + cfg.w_pc * f["pc"] + cfg.w_pc_prior * f["pc_prior"]
+    if "fp" in f:
+        t = t + cfg.w_fp * f["fp"]                                   # V2.0 FPNet
     return t
 
 

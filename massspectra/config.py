@@ -77,6 +77,12 @@ class Config:
     w_pubmed: float = 0.0            # bonus x log(1 + PubMed count), scaled per molecule
     w_patent: float = 0.0            # bonus x log(1 + patent count), scaled per molecule
 
+    # V2.0 FPNet (fpnet.py): spectrum -> fingerprint network, trained with
+    # scripts/train_fpnet.py; scores every candidate by fingerprint fit
+    use_fpnet: bool = False          # needs a trained fpnet.pt (+ fpnet_meta.json) and PyTorch
+    fpnet_path: str = "auto"         # auto: data/fpnet/fpnet.pt, data/fpnet.pt, /kaggle/input/**/fpnet.pt
+    w_fp: float = 0.0                # weight of the z-scored FPNet log-likelihood
+
     # V1.9 PubChem channel (pubchem.py): structures from the mass-sorted PubChem
     # tier (pc_mass / pc_smiles / pc_off / pc_lsid .npy), pre-scored by analog
     # similarity and popularity

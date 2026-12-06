@@ -19,7 +19,10 @@ For each query molecule (unless a library spectrum already matches well):
    the molecule's analog neighbours (weighted like the analog channel),
    z-scored within the window, plus pc_pop_w x popularity (pc_lsid.npy, found
    next to the tier or elsewhere in the same dataset), as the public
-   channel's S = z(fingerprint score) + 0.15 x pop; FPNet will join here later;
+   channel's S = z(fingerprint score) + 0.15 x pop. With an FPNet model
+   loaded (V2.0) the evidence is the FPNet log-likelihood instead, which does
+   not depend on the neighbours (the analog-only version was circular and
+   scored 0.175 on Kaggle);
 3. the best pc_top rows get an InChIKey14; new structures (not in the library)
    join the candidates without spectra, with features `pc` (1) and
    `pc_prior` (pre-score, scaled to 1 per molecule).
@@ -146,7 +149,7 @@ def _ik14(smiles):
     return ik[:14], rdMolDescriptors.CalcMolFormula(m), Chem.MolToSmiles(m)
 
 
-def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print):
+def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None, fp_model=None):
     """Append the best-matching PubChem structures to each molecule's candidates.
 
     Returns the extended Library (old positions unchanged). Molecules whose best
@@ -184,10 +187,14 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print):
         n_rows += len(idx)
         smis = [tier.smiles(int(i)) for i in idx]
         pop = tier.popularity(idx)
-        # Analog pre-score: Tanimoto to the spectral neighbours, match-weighted
+        # Evidence: FPNet log-likelihood when a model is loaded (independent of
+        # the neighbours, so not circular); else analog Tanimoto to the neighbours
         n_idx, n_sc = neigh.get(mol, (np.zeros(0, int), np.zeros(0)))
         sim = np.zeros(len(idx))
-        if len(n_idx):
+        if fp_logits is not None and mol in fp_logits:
+            from .fpnet import log_likelihood, morgan_bits
+            sim = log_likelihood(morgan_bits(smis, fp_model.bits, fp_model.radius), fp_logits[mol])
+        elif len(n_idx):
             w = np.maximum(n_sc, 0) ** cfg.analog_power
             if w.sum() > 0:
                 key = tuple(int(i) for i in n_idx)
