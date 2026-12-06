@@ -150,6 +150,17 @@ def _ik14(smiles):
 
 
 def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None, fp_model=None):
+    """Add PubChem-tier proposals to each molecule's candidates.
+
+    pc_mode 'slots' (V2.1, the public pipelines' gated merge): the best
+    len(pc_slots) proposals are placed at fixed ranks (default 4, 8, 12, 16,
+    20) whatever their score, so a wrong proposal costs little and a right one
+    is worth up to 1/4. pc_mode 'score' (V1.9): they compete in the score.
+    """
+    return _add_pubchem(lib, feats, neigh, masses, cfg, tier, log, fp_logits, fp_model)
+
+
+def _add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None, fp_model=None):
     """Append the best-matching PubChem structures to each molecule's candidates.
 
     Returns the extended Library (old positions unchanged). Molecules whose best
@@ -165,6 +176,8 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None,
         return lib
     t0 = time.time()
     from .pipeline import direct_score
+    slots = [int(x) for x in str(cfg.pc_slots).split(",") if x.strip()] \
+        if cfg.pc_mode == "slots" else []
     new_rows, per_mol = {}, {}
     n_rows = n_gated = 0
     nfp_cache = {}
@@ -206,6 +219,7 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None,
         z = (sim - sim.mean()) / sim.std() if sim.std() > 0 else np.zeros(len(sim))
         pre = z + cfg.pc_pop_w * pop
         got, seen = [], set()
+        limit = len(slots) if slots else cfg.pc_top
         for j in np.argsort(-pre, kind="mergesort"):
             r = _ik14(smis[j])
             if r is None:
@@ -218,7 +232,7 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None,
             new_rows.setdefault(ik, {"inchikey14": ik, "normalized_smiles": smi,
                                      "molecular_formula": formula, "mass": pm})
             got.append((ik, float(pre[j]), abs(pm - m) / m * 1e6))
-            if len(got) >= cfg.pc_top:
+            if len(got) >= limit:
                 break
         if got:
             per_mol[mol] = got
@@ -242,6 +256,11 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print, fp_logits=None,
             if c in f:
                 f[c] = np.r_[f[c], np.zeros(k)]
         f["pc"] = np.r_[np.zeros(n_old), np.ones(k)]
+        if slots:                                  # V2.1: fixed ranks, best proposal first
+            slot = list(slots[:k])
+            if k and cfg.pc_promote and pre[0] >= cfg.pc_promote:
+                slot[0] = 1                        # a very confident proposal leads
+            f["pc_slot"] = np.r_[np.zeros(n_old, int), np.asarray(slot, int)]
         span = pre.max() - pre.min() if k else 0.0
         f["pc_prior"] = np.r_[np.zeros(n_old), (pre - pre.min()) / span if span > 0 else np.ones(k)]
     q = np.quantile(best_lib, [0.25, 0.5, 0.75]) if best_lib else np.zeros(3)

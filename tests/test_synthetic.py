@@ -641,7 +641,7 @@ def test_add_pubchem():
                             "has_spec": np.array([True]), "analog": np.array([0.2])}
         feats = {"m1": base(0.3), "m2": base(0.95)}
         neigh = {"m1": (np.array([0]), np.array([0.9])), "m2": (np.array([0]), np.array([0.9]))}
-        cfg = Config(); cfg.pc_top = 3; cfg.ppm_tol = 10
+        cfg = Config(); cfg.pc_top = 3; cfg.ppm_tol = 10; cfg.pc_mode = "score"
         ext = P.add_pubchem(lib, feats, neigh, pd.Series({"m1": 102.1042, "m2": 102.1042}),
                             cfg, tier, log=lambda *a: None)
     finally:
@@ -756,7 +756,7 @@ def test_pubchem_uses_fpnet():
         feats = {"m1": {"idx": np.array([0]), "ppm": np.array([1.0]), "direct_cos": np.array([0.2]),
                         "direct_ent": np.array([0.2]), "has_spec": np.array([True]),
                         "analog": np.array([0.0])}}
-        cfg = Config(); cfg.pc_top = 1; cfg.ppm_tol = 10
+        cfg = Config(); cfg.pc_top = 1; cfg.ppm_tol = 10; cfg.pc_mode = "score"
         z = _FakeFP().predict([None])[0]
         ext = P.add_pubchem(lib, feats, {"m1": (np.array([0]), np.array([0.9]))},
                             pd.Series({"m1": 100.0001}), cfg, tier, log=lambda *a: None,
@@ -765,6 +765,62 @@ def test_pubchem_uses_fpnet():
         P._ik14, P.have_rdkit, F.morgan_bits = old
     assert [ext.ik14[i] for i in feats["m1"]["idx"][1:]] == ["IK_CCCCCCO"]   # the 'O' structure
     print("pubchem uses fpnet ok")
+
+
+def test_place_slots():
+    """Slotted candidates land at their ranks; ordinary order is kept (V2.1)."""
+    from massspectra.pipeline import place_slots
+    s = np.array([0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 5.0, -3.0])
+    slot = np.array([0] * 9 + [4, 8])                 # two proposals, scores ignored
+    order = np.argsort(-place_slots(s, slot), kind="stable")
+    assert list(order[:9]) == [0, 1, 2, 9, 3, 4, 5, 10, 6]
+    # Short list: slots past the end go last; slot 1 leads
+    order = np.argsort(-place_slots(np.array([0.5, 0.4, 9.0]), np.array([0, 0, 6])), kind="stable")
+    assert list(order) == [0, 1, 2]
+    order = np.argsort(-place_slots(np.array([0.5, 0.4, -9.0]), np.array([0, 0, 1])), kind="stable")
+    assert list(order) == [2, 0, 1]
+    # Ties among ordinary scores still keep the proposal at its rank
+    order = np.argsort(-place_slots(np.array([1.0, 1.0, 1.0, 1.0, 0.0]), np.array([0, 0, 0, 0, 2])),
+                       kind="stable")
+    assert int(np.flatnonzero(order == 4)[0]) == 1
+    print("place slots ok")
+
+
+def test_pubchem_slots_end_to_end():
+    """slots mode: best proposals at ranks 4 and 8 of the ranked list (V2.1)."""
+    import tempfile
+    import massspectra.pubchem as P
+    from massspectra.library import Library
+    from massspectra.pipeline import rank
+    d = Path(tempfile.mkdtemp()) / "pc"
+    _fake_tier(d, ["CCO", "CCN", "CCS"], [100.0, 100.0001, 100.0002], lsid=[3, 2, 1])
+    tier = P.PubChemTier(d)
+    n = 10
+    lib = Library(pd.DataFrame({
+        "inchikey14": [f"K{i}" for i in range(n)], "normalized_smiles": ["C" * (i + 1) for i in range(n)],
+        "molecular_formula": ["x"] * n, "mass": [100.0] * n,
+        "n_spectra": [2] * n, "is_external": [False] * n}))
+    feats = {"m1": {"idx": np.arange(n), "ppm": np.ones(n),
+                    "direct_cos": np.linspace(0.8, 0.1, n), "direct_ent": np.linspace(0.8, 0.1, n),
+                    "has_spec": np.ones(n, bool), "analog": np.zeros(n)}}
+    old = (P._ik14, P.have_rdkit)
+    P._ik14 = lambda s: ("IK_" + s, "x", s)
+    P.have_rdkit = lambda: True
+    try:
+        cfg = Config(); cfg.ppm_tol = 10; cfg.pc_slots = "4,8"
+        ext = P.add_pubchem(lib, feats, {"m1": (np.array([0]), np.array([0.9]))},
+                            pd.Series({"m1": 100.0001}), cfg, tier, log=lambda *a: None)
+    finally:
+        P._ik14, P.have_rdkit = old
+    ctx = {"lib": ext, "feats": feats, "order": ["m1"], "max_n": 2}
+    _, ranked = rank(ctx, cfg)
+    r = ranked["m1"]
+    assert r[3].startswith("IK_") and r[7].startswith("IK_") and r[0] == "K0" and r[3] != r[7]
+    assert sum(k.startswith("IK_") for k in r) == 2          # only len(pc_slots) proposals
+    cfg.pc_mode = "score"                                  # same features, old mode: no slots
+    _, ranked2 = rank(ctx, cfg)
+    assert ranked2["m1"] != r
+    print("pubchem slots end to end ok")
 
 
 if __name__ == "__main__":
@@ -794,3 +850,5 @@ if __name__ == "__main__":
     test_fpnet_features()
     test_fpnet_in_pipeline()
     test_pubchem_uses_fpnet()
+    test_place_slots()
+    test_pubchem_slots_end_to_end()

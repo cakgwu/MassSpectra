@@ -92,6 +92,9 @@ class Config:
     pc_top: int = 25                 # new PubChem structures per molecule
     pc_gate: float = 0.9             # skip molecules whose best direct score (as ranked) reaches this
     pc_pop_w: float = 0.15           # popularity weight in the pre-score (public value)
+    pc_mode: str = "slots"           # 'slots' (V2.1): fixed ranks; 'score' (V1.9): compete in the score
+    pc_slots: str = "4,8,12,16,20"   # ranks for PubChem proposals in slots mode (best first)
+    pc_promote: float = 0.0          # > 0: best proposal with pre-score >= this goes to rank 1
     w_pc: float = 0.0                # bonus for every PubChem structure
     w_pc_prior: float = 0.0          # bonus x pre-score (scaled 0-1 per molecule)
 

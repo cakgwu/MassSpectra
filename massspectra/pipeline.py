@@ -254,6 +254,36 @@ def direct_score(f, cfg):
 
 def score(f, ctx, cfg):
     """Final score per candidate of one molecule (higher = better)."""
+    s = _base_score(f, ctx, cfg)
+    if cfg.pc_mode == "slots" and "pc_slot" in f:
+        s = place_slots(s, f["pc_slot"])                                 # V2.1 PubChem slots
+    return s
+
+
+def place_slots(s, slot):
+    """Scores that put slotted candidates at fixed ranks (V2.1).
+
+    slot: 0 for ordinary candidates, else the 1-based rank wanted (e.g. 4, 8,
+    12, ...). The final order is built explicitly - ordinary candidates in
+    their score order (stable), slotted ones inserted at their ranks (best
+    slot first; past the end they go last) - and returned as scores
+    (-position), so any stable argsort reproduces it, ties included.
+    """
+    slot = np.asarray(slot)
+    pc = slot > 0
+    if not pc.any():
+        return s
+    s = np.asarray(s, float)
+    ordinary = list(np.flatnonzero(~pc)[np.argsort(-s[~pc], kind="stable")])
+    final = list(ordinary)
+    for j in np.flatnonzero(pc)[np.argsort(slot[pc], kind="stable")]:
+        final.insert(min(int(slot[j]) - 1, len(final)), int(j))
+    out = np.empty(len(s))
+    out[np.asarray(final, int)] = -np.arange(len(final), dtype=float)
+    return out
+
+
+def _base_score(f, ctx, cfg):
     lib = ctx["lib"]
     return (direct_score(f, cfg)
             + cfg.w_analog * f["analog"]                                     # analog evidence
