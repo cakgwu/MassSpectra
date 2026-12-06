@@ -19,6 +19,6 @@ modify       CandidateGenerator: plant modifications of known relatives (V1.8)
 pubchem      PubChem channel: candidates from the mass-sorted PubChem tier (V1.9)
 """
 
-VERSION = "1.9.0"     # also used for the README title and release zip name
+VERSION = "1.9.1"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"

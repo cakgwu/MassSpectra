@@ -1,4 +1,4 @@
-# MassSpectra V1.9.0
+# MassSpectra V1.9.1
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -59,6 +59,8 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.8.0 | np200 with the generator | 0.509 → 0.473 (local): class 2 0.453 → 0.412 |
 | V1.8.0 | Kaggle G: C with `use_mod` | 0.226 Kaggle |
 | V1.9.0 | PubChem channel (`pubchem.py`): mass-window structures from the ~106 M PubChem tier, pre-scored by z-scored analog similarity + 0.15 × popularity, gated by library match, top 25 per molecule; `use_pubchem`, `w_pc`, `w_pc_prior` (**off by default**); `pubchem` inspect command | — |
+| V1.9.0 | Kaggle commit run: tier read on Kaggle (105,875,489 structures), 9,969 new PubChem candidates for 400 molecules in 514 s; popularity file not found, gate never fired | — |
+| V1.9.1 | PubChem channel: popularity array found anywhere in the tier's dataset; gate uses the direct score as ranked (entropy / cosine blend), log shows the quartiles of the best library match | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 

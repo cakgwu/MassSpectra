@@ -84,7 +84,7 @@ class Config:
     pubchem_dir: str = "auto"        # auto: data/pubchem, data, or /kaggle/input/**/pc_mass.npy
     pc_window: int = 5000            # tier rows per molecule (nearest mass first)
     pc_top: int = 25                 # new PubChem structures per molecule
-    pc_gate: float = 0.9             # skip molecules whose best library cosine reaches this
+    pc_gate: float = 0.9             # skip molecules whose best direct score (as ranked) reaches this
     pc_pop_w: float = 0.15           # popularity weight in the pre-score (public value)
     w_pc: float = 0.0                # bonus for every PubChem structure
     w_pc_prior: float = 0.0          # bonus x pre-score (scaled 0-1 per molecule)

@@ -608,6 +608,12 @@ def test_pubchem_tier():
         assert [t.smiles(int(i)) for i in w] == ["c1ccccc1O"]
         assert len(t.window(80.0, 5e5, limit=2)) == 2                    # capped, nearest first
         assert t.popularity(w).tolist() == [2.0] and find_tier(str(d)) == d
+    # Popularity kept beside the tier folder, as in the public dataset
+    root = Path(tempfile.mkdtemp())
+    _fake_tier(root / "tier", ["CCO", "CCN"], [46.0419, 45.0578])
+    np.save(root / "pc_lsid.npy", np.array([0.5, 3.0]))
+    t2 = PubChemTier(root / "tier")
+    assert t2.popularity(np.array([0, 1])).tolist() == [0.5, 3.0]     # found in the parent folder
     print("pubchem tier ok")
 
 
@@ -631,7 +637,7 @@ def test_add_pubchem():
     P.have_rdkit = lambda: True
     try:
         base = lambda cos: {"idx": np.array([0]), "ppm": np.array([1.0]),
-                            "direct_cos": np.array([cos]), "direct_ent": np.array([0.3]),
+                            "direct_cos": np.array([cos]), "direct_ent": np.array([cos]),
                             "has_spec": np.array([True]), "analog": np.array([0.2])}
         feats = {"m1": base(0.3), "m2": base(0.95)}
         neigh = {"m1": (np.array([0]), np.array([0.9])), "m2": (np.array([0]), np.array([0.9]))}

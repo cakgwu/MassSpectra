@@ -17,7 +17,8 @@ For each query molecule (unless a library spectrum already matches well):
    taken, capped at pc_window rows nearest the mass;
 2. the rows are pre-scored WITHOUT RDKit InChIKeys: fingerprint Tanimoto to
    the molecule's analog neighbours (weighted like the analog channel),
-   z-scored within the window, plus pc_pop_w x popularity, as the public
+   z-scored within the window, plus pc_pop_w x popularity (pc_lsid.npy, found
+   next to the tier or elsewhere in the same dataset), as the public
    channel's S = z(fingerprint score) + 0.15 x pop; FPNet will join here later;
 3. the best pc_top rows get an InChIKey14; new structures (not in the library)
    join the candidates without spectra, with features `pc` (1) and
@@ -68,11 +69,29 @@ class PubChemTier:
             raise ValueError(f"pc_off.npy has {len(self.off):,} values for {self.n:,} rows")
         self.prior = {}
         for key, name in PRIOR_FILES.items():
-            p = self.folder / name
+            p = self._find(name)
+            if p is not None:
+                self.prior[key] = np.load(p, mmap_mode="r")
+                self.prior_paths = getattr(self, "prior_paths", {}) | {key: p}
+
+    def _find(self, name):
+        """A per-row array next to the tier, or elsewhere in the same dataset (same length).
+
+        The public dataset keeps the tier in a subfolder and the popularity
+        arrays beside it, so the folder, its parent and the parent's
+        subfolders are searched.
+        """
+        places = [self.folder / name, self.folder.parent / name]
+        places += sorted(self.folder.parent.glob(f"*/{name}"))
+        places += sorted(self.folder.parent.glob(f"*/*/{name}"))
+        for p in places:
             if p.exists():
-                a = np.load(p, mmap_mode="r")
-                if len(a) == self.n:
-                    self.prior[key] = a
+                try:
+                    if len(np.load(p, mmap_mode="r")) == self.n:
+                        return p
+                except (ValueError, OSError):
+                    continue
+        return None
 
     def window(self, mass, ppm, limit=None):
         """Row indices within ±ppm of mass (nearest first when capped)."""
@@ -107,7 +126,8 @@ def load_tier(cfg, data_dir=None, log=print):
         return None
     if folder not in _TIERS:
         t = PubChemTier(folder)
-        log(f"[pubchem] tier {folder}: {t.n:,} structures; priors: {sorted(t.prior) or 'none'}")
+        where = ", ".join(f"{k} from {v}" for k, v in getattr(t, "prior_paths", {}).items())
+        log(f"[pubchem] tier {folder}: {t.n:,} structures; priors: {where or 'none'}")
         _TIERS[folder] = t
     return _TIERS[folder]
 
@@ -130,8 +150,10 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print):
     """Append the best-matching PubChem structures to each molecule's candidates.
 
     Returns the extended Library (old positions unchanged). Molecules whose best
-    direct (library) cosine is at least pc_gate are left alone: a near-exact
-    library match makes outside proposals mostly decoys.
+    direct score (the entropy / cosine blend used for ranking) is at least
+    pc_gate are left alone: a near-exact library match makes outside proposals
+    mostly decoys. The log gives the quartiles of the best direct score, to
+    calibrate the gate.
     """
     if tier is None:
         return lib
@@ -139,14 +161,19 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print):
         log("[pubchem] no RDKit - channel skipped (InChIKeys needed)")
         return lib
     t0 = time.time()
+    from .pipeline import direct_score
     new_rows, per_mol = {}, {}
     n_rows = n_gated = 0
     nfp_cache = {}
+    best_lib = []
     for mol, f in feats.items():
         m = float(masses.get(mol, np.nan))
         if not np.isfinite(m):
             continue
-        if len(f["direct_cos"]) and float(np.max(f["direct_cos"])) >= cfg.pc_gate:
+        # Gate on the direct score the ranking uses (entropy / cosine blend)
+        best = float(np.max(direct_score(f, cfg))) if len(f["idx"]) else 0.0
+        best_lib.append(best)
+        if best >= cfg.pc_gate:
             n_gated += 1
             continue
         idx = tier.window(m, cfg.ppm_tol, cfg.pc_window)
@@ -210,8 +237,10 @@ def add_pubchem(lib, feats, neigh, masses, cfg, tier, log=print):
         f["pc"] = np.r_[np.zeros(n_old), np.ones(k)]
         span = pre.max() - pre.min() if k else 0.0
         f["pc_prior"] = np.r_[np.zeros(n_old), (pre - pre.min()) / span if span > 0 else np.ones(k)]
+    q = np.quantile(best_lib, [0.25, 0.5, 0.75]) if best_lib else np.zeros(3)
     log(f"[pubchem] {len(new_rows):,} new structures for {len(per_mol)}/{len(feats)} molecules "
-        f"({n_rows:,} rows scanned, {n_gated} gated by a library match >= {cfg.pc_gate}, "
+        f"({n_rows:,} rows scanned, {n_gated} gated by a library match >= {cfg.pc_gate}; "
+        f"best library match quartiles {q[0]:.2f} / {q[1]:.2f} / {q[2]:.2f}; "
         f"{time.time() - t0:.0f}s)")
     return ext
 
