@@ -1,4 +1,4 @@
-# MassSpectra V2.0.0
+# MassSpectra V2.0.1
 
 Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule ID From Mass Spectra** competition: predict the 2D structure (SMILES) of each test molecule from its LC-MS/MS spectra, as up to 25 ranked guesses. Score: MRR@25, the mean over molecules of 1/rank of the first correct guess (higher is better). A guess is correct when its InChIKey14 matches after RDKit tautomer canonicalisation.
 
@@ -63,6 +63,8 @@ Molecule-identification toolkit for the Kaggle **Enveda CASMI 2026 – Molecule 
 | V1.9.1 | PubChem channel: popularity array found anywhere in the tier's dataset; gate uses the direct score as ranked (entropy / cosine blend), log shows the quartiles of the best library match | — |
 | V1.9.1 | Kaggle: C + PubChem channel (analog-selected, popularity found, gate on the ranked direct score) | 0.175 Kaggle |
 | V2.0.0 | FPNet (`fpnet.py`, `scripts/train_fpnet.py`): own spectrum → Morgan fingerprint network (MLP, 15,013 sparse inputs → 4,096 bits), trained on the training spectra with a structure-level split that holds out `enveda-np-examples`; every candidate gets a z-scored Bernoulli log-likelihood `fp` (`w_fp`); the PubChem channel selects by FPNet when it is loaded. `use_fpnet` **off by default** | — |
+| V2.0.0 | FPNet training on an RTX 3090: cache 2,539,608 spectra / 275,810 fingerprints in 5 min, 8 epochs in 7 min; validation (natural-product examples) best at epoch 3: 0.0303, epoch 8: 0.0312 (mild overfitting) | — |
+| V2.0.1 | `train_fpnet.py` keeps the best validation epoch (early stopping), default 6 epochs | — |
 
 Local scores come from `validate` and `sweep` on held-out training structures (default 300 molecules). Modes are defined under Approach. Kaggle scores are added as submissions complete.
 

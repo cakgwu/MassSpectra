@@ -20,6 +20,6 @@ pubchem      PubChem channel: candidates from the mass-sorted PubChem tier (V1.9
 fpnet        FPNet: spectrum -> fingerprint network and candidate scores (V2.0)
 """
 
-VERSION = "2.0.0"     # also used for the README title and release zip name
+VERSION = "2.0.1"     # also used for the README title and release zip name
 PROJECT = "MassSpectra"
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"

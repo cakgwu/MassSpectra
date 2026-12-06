@@ -14,8 +14,11 @@ Steps:
    np200g are built from them, so they stay honest benchmarks) + 1 % of the
    other structures. With --final the examples are trained on too (only the
    1 % stays out, to watch the loss): use that model for Kaggle only.
-3. Train an MLP (fpnet.build_model) with BCE loss per bit, AdamW, cosine
-   learning rate, bf16 autocast on CUDA.
+3. Train an MLP (fpnet.build_model) with BCE loss per bit, AdamW, one-cycle
+   learning rate, bf16 autocast on CUDA. The epoch with the lowest validation
+   loss (natural-product examples when held out, else the 1 % monitor set) is
+   kept (early stopping): validation bottoms out around epoch 3 and then
+   rises slowly as the network starts to memorise.
 4. Save data/fpnet/fpnet.pt (weights) and fpnet_meta.json (settings, losses).
    Upload both as a private Kaggle dataset to use the model in the notebook.
 
@@ -93,7 +96,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--data-dir", required=True, help="folder with train.parquet")
     p.add_argument("--out-dir", default=str(ROOT / "data" / "fpnet"))
-    p.add_argument("--epochs", type=int, default=8)
+    p.add_argument("--epochs", type=int, default=6)
     p.add_argument("--batch", type=int, default=1024)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--hidden", type=int, default=2048)
@@ -168,6 +171,8 @@ def main(argv=None):
         return tot / n
 
     history = []
+    best = (float("inf"), 0, None)          # (validation loss, epoch, weights) - early stopping
+    watch = va_np if len(va_np) else va    # natural-product examples when held out
     t0 = time.time()
     for ep in range(1, a.epochs + 1):
         perm = rng.permutation(tr)
@@ -182,25 +187,33 @@ def main(argv=None):
             loss.backward()
             opt.step()
             sched.step()
-            run += float(loss)
+            run += float(loss.detach())
             k += 1
             if k % 500 == 0:
                 print(f"  epoch {ep} step {k:,}: train loss {run / k:.4f} "
                       f"({time.time() - t0:.0f}s)", flush=True)
         vl, vnp = evaluate(va), evaluate(va_np)
         history.append({"epoch": ep, "train": run / max(k, 1), "val": vl, "val_np_examples": vnp})
+        score = vnp if len(va_np) else vl
+        mark = ""
+        if score < best[0]:
+            best = (score, ep, {k_: v.detach().cpu().clone() for k_, v in net.state_dict().items()})
+            mark = "  <- best"
         print(f"epoch {ep}/{a.epochs}: train {run / max(k, 1):.4f}  val {vl:.4f}  "
-              f"val (np examples) {vnp:.4f}  ({time.time() - t0:.0f}s)", flush=True)
+              f"val (np examples) {vnp:.4f}  ({time.time() - t0:.0f}s){mark}", flush=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     name = "fpnet_smoke.pt" if a.smoke else "fpnet.pt"
-    torch.save(net.state_dict(), out_dir / name)
+    weights = best[2] if best[2] is not None else net.state_dict()
+    torch.save(weights, out_dir / name)
+    print(f"keeping epoch {best[1]} (validation {best[0]:.4f})")
     meta = {"feature_dim": F.FEATURE_DIM, "fp_bits": F.FP_BITS, "fp_radius": F.FP_RADIUS,
             "hidden": a.hidden, "dropout": a.dropout, "epochs": a.epochs, "batch": a.batch,
             "lr": a.lr, "final": a.final, "smoke": a.smoke, "n_train_spectra": int(len(tr)),
             "n_val_spectra": int(len(va)), "history": history,
-            "summary": (f"{'final' if a.final else 'benchmark'} model, {a.epochs} epochs, "
-                        f"val loss {history[-1]['val']:.4f}" if history else "untrained")}
+            "best_epoch": best[1], "best_val": best[0],
+            "summary": (f"{'final' if a.final else 'benchmark'} model, epoch {best[1]} of "
+                        f"{a.epochs}, val loss {best[0]:.4f}" if history else "untrained")}
     (out_dir / name.replace(".pt", "_meta.json")).write_text(json.dumps(meta, indent=2))
     print(f"saved {out_dir / name} and its metadata ({time.time() - t0:.0f}s)")
 

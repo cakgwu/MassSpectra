@@ -10,3 +10,5 @@ runs/
 dist/
 kaggle.json
 testsets/
+/casmi26-pubchem-popularity-prior.zip
+/casmi26-pubchem-popularity-prior.zip.kaggle-partial
